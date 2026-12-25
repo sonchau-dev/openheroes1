@@ -27,7 +27,7 @@ static func strike(attacker: BattleStack, defender: BattleStack,
 		report["raised"] = raised
 		ability = "ghost_growth"
 
-	var status_roll := {"rolled": false, "applied": false}
+	var status_roll := {"rolled": false, "applied": false, "worked": false}
 	if defender.is_alive():
 		if attacker.blind_chance > 0.0:
 			status_roll = _try_status(defender, "blind", attacker.blind_chance, rng,
@@ -40,13 +40,18 @@ static func strike(attacker: BattleStack, defender: BattleStack,
 
 	report["ability"] = ability
 	report["status_rolled"] = bool(status_roll.rolled)
+	report["status_worked"] = bool(status_roll.worked)
 	return report
+
+## `worked` stops the struck stack from answering. heroes.exe sets it before the
+## spell's own resistance roll, so a Dwarf that shrugs Paralyze off there still
+## does not strike back.
 
 static func _try_status(target: BattleStack, status: String, chance: float,
 		rng: RandomNumberGenerator, rounds: int = 3) -> Dictionary:
 	if rng.randf() >= chance:
-		return {"rolled": false, "applied": false, "status": status}
-	var out := {"rolled": true, "applied": false, "status": status}
+		return {"rolled": false, "applied": false, "worked": false, "status": status}
+	var out := {"rolled": true, "applied": false, "worked": false, "status": status}
 	if target.magic_immune or target.mind_immune or target.has_effect("anti_magic"):
 		return out
 
@@ -55,13 +60,13 @@ static func _try_status(target: BattleStack, status: String, chance: float,
 		var special_resist := 0.25 if status == "blind" else 0.20
 		if rng.randf() < special_resist:
 			return out
+		out.worked = true
 		# Cyclops paralysis also passes through the Dwarf's 20% hostile
 		# paralyze resistance. Blind has no second resistance roll.
 		if status == "paralyze" and rng.randf() < 0.20:
 			return out
 
 	target.apply_spell_effect(status, maxi(rounds, 1))
-	if status == "paralyze":
-		target.eternal_curse = true
+	out.worked = true
 	out.applied = true
 	return out

@@ -7,7 +7,8 @@ extends RefCounted
 ## - Siege / castle defense: 0 natural obstacles (skipped).
 ## - Open field: 0..3 obstacles placed in the middle three columns (cols 2..4 in 7-col grid)
 ##   and any row (0..4).
-## - If a cell is occupied by an obstacle, heroes.exe re-rolls once.
+## - An obstacle drawn on another's cell replaces it: the original draws again
+##   only where a creature stands (0x8a048), and none does in those columns.
 ## - Chooses random sprite frame 0..2 from the terrain's .obj ICN asset.
 ## - For boat and lava, sprite 2 is an empty 10x1 filler frame, so heroes.exe forces sprite 2 to 0.
 ## - Screen position is Hex.to_pixel(col, row, Hex.ORIGIN, Hex.STEP) + offset from spec.json.
@@ -41,18 +42,11 @@ static func generate(terrain: String = "grass", rng: RandomNumberGenerator = nul
 	var spec := SpecLoader.load_spec(spec_dir + "spec.json")
 
 	var obstacles: Array = []
-	var occupied := {}
 
 	for i in range(count):
 		var col := rng.randi_range(2, 4)
 		var row := rng.randi_range(0, 4)
 		var cell := Vector2i(col, row)
-		if occupied.has(cell):
-			col = rng.randi_range(2, 4)
-			row = rng.randi_range(0, 4)
-			cell = Vector2i(col, row)
-
-		occupied[cell] = true
 		var sprite_id := rng.randi_range(0, 2)
 		if (obj_name == "boat" or obj_name == "lava") and sprite_id == 2:
 			sprite_id = 0

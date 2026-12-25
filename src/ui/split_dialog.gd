@@ -27,9 +27,8 @@ const BOTTOM_Y := 168
 var _unit: String = ""
 var _from_name: String = ""
 var _to_name: String = ""
-var _min_qty: int = 1
-var _max_qty: int = 1
-var _quantity: int = 1
+var _max_qty: int = 0
+var _quantity: int = 0
 var _typed_buffer: String = ""
 
 var _root: Control
@@ -39,17 +38,16 @@ var _prompt: Label
 var _qty_label: Label
 var _buttons: Dictionary = {}
 
-func open(unit: String, from_name: String, to_name: String, min_qty: int, max_qty: int, default_qty := -1) -> void:
+## `count` is the size of the stack being split. The number starts at 0 and
+## stops one short of the whole stack (heroes.exe 0xcfd98), so a split never
+## empties a slot.
+func open(unit: String, from_name: String, to_name: String, count: int) -> void:
 	layer = 280
 	_unit = unit
 	_from_name = from_name
 	_to_name = to_name
-	_min_qty = maxi(1, min_qty)
-	_max_qty = maxi(_min_qty, max_qty)
-	if default_qty >= _min_qty and default_qty <= _max_qty:
-		_quantity = default_qty
-	else:
-		_quantity = maxi(_min_qty, int(_max_qty / 2))
+	_max_qty = maxi(0, count - 1)
+	_quantity = 0
 	_typed_buffer = ""
 
 	_font_big = Homm1Font.load_font(FONT_BIG)
@@ -117,7 +115,7 @@ func open(unit: String, from_name: String, to_name: String, min_qty: int, max_qt
 	_button("cancel", SYSTEM, 11, 12, Vector2(165, 168), _on_cancel_pressed)
 
 func _set_quantity(val: int) -> void:
-	_quantity = clampi(val, _min_qty, _max_qty)
+	_quantity = clampi(val, 0, _max_qty)
 	if _qty_label != null:
 		_qty_label.text = str(_quantity)
 
@@ -129,7 +127,11 @@ func _on_down_pressed() -> void:
 	_typed_buffer = ""
 	_set_quantity(_quantity - 1)
 
+## OKAY at 0 is the same as CANCEL (0xcfeee).
 func _on_okay_pressed() -> void:
+	if _quantity == 0:
+		_on_cancel_pressed()
+		return
 	confirmed.emit(_quantity)
 	close()
 
@@ -231,14 +233,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_quantity(int(_typed_buffer))
 			get_viewport().set_input_as_handled()
 		elif key_event.keycode == KEY_BACKSPACE:
-			if _typed_buffer.length() > 0:
-				_typed_buffer = _typed_buffer.substr(0, _typed_buffer.length() - 1)
-				if _typed_buffer.is_empty():
-					_set_quantity(_min_qty)
-				else:
-					_set_quantity(int(_typed_buffer))
-			else:
-				_set_quantity(_min_qty)
+			_typed_buffer = _typed_buffer.left(-1)
+			_set_quantity(int(_typed_buffer))
 			get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton

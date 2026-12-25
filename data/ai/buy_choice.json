@@ -102,7 +102,7 @@
   },
 
   "creatures": {
-    "_comment": "n = gold / unit gold cost, halved above 1, capped at the stock, 0 unless at least min_count. B = n x rating x f9; with a hero in the town x hero_bonus, x class_bonus more when the creature's faction is the hero's class, x (heavy_base - heavy_per_stack x heavy stacks in the hero's army) for heavy units, x (b1 + b1_offset); heavy units also x (heavy_base - heavy_per_stack x heavy stacks in the garrison). Every step truncates.",
+    "_comment": "n = gold / unit gold cost, halved above 1, capped at the stock, 0 unless at least min_count. B = n x rating x f9; with a hero in the town x hero_bonus, x class_bonus more when the creature's faction is the hero's class, x (heavy_base - heavy_per_stack x heavy stacks in the hero's army) for heavy units, x (b1 + b1_offset); heavy units also x (heavy_base - heavy_per_stack x heavy stacks in the garrison and the army of a hero in the town). Every step truncates.",
     "min_count": 2,
     "hero_bonus": 1.1,
     "class_bonus": 1.1,
@@ -130,8 +130,9 @@
     "_comment_potential": "0x73410 at (0, 0): on Day 1 for side 1, the BSS cache is uninitialized (0); for sides 2 and 3 on Day 1, starting heroes have target (-1, -1) at Manhattan distance 2 from (0, 0), giving a crowding penalty of (9-2)*1250/9*1.25 = -1215. On Day 2+, all heroes are on the map (d >= 9 from (0, 0)), so potential is 0.",
     "gate_penalty": 200,
     "cap": 3,
-    "cap_two_players": 4,
-    "_comment_cap": "0x31ea4: 4 when byte 0x43e81 - byte 0x43e83 is 2, read as 'two players left'; inferred, not proven.",
+    "cap_players_left": [2, 3],
+    "cap_towns": [5, 10],
+    "_comment_cap": "0x31ea4, set at 0x69b0c..0x69b65 each AI turn: cap, + 1 when the players left (byte 0x43e81 - byte 0x43e83) are one of cap_players_left, + 1 for each cap_towns count the player's towns reach.",
     "bonus_after_day": 5,
     "income_add": 1250,
     "add": 500,

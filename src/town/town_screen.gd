@@ -118,9 +118,6 @@ var _sel_col: int:
 	get: return _army_panel.sel_col if _army_panel != null else -1
 	set(v): if _army_panel != null: _army_panel.sel_col = v
 
-var _sel_shift: bool:
-	get: return _army_panel.sel_shift if _army_panel != null else false
-	set(v): if _army_panel != null: _army_panel.sel_shift = v
 
 var _split_dialog: SplitDialog:
 	get: return _army_panel.split_dialog if _army_panel != null else null
@@ -280,11 +277,6 @@ func _open_creature_dialog(col: int, row: int) -> void:
 
 func _on_slot_click(col: int, row: int, shift_pressed: bool = false) -> void:
 	_army_panel.on_slot_click(self, col, row, shift_pressed, _player, _game, _refresh)
-
-func _open_split_dialog(unit: String, from_name: String, to_name: String, src_count: int, max_move: int,
-		s_row: int, s_col: int, d_row: int, d_col: int) -> void:
-	_army_panel.open_split_dialog(self, unit, from_name, to_name, src_count, max_move,
-			s_row, s_col, d_row, d_col, _game, _refresh)
 
 func _start_hero_recruit_reveal() -> void:
 	_army_panel.start_hero_recruit_reveal()

@@ -25,6 +25,15 @@ const BTN_ROW1_Y := 31.0
 const BTN_ROW2_Y := 107.0
 const OKAY_POS := Vector2(112, 184)
 
+## Held right-click texts, heroes.exe data 0x20f78.
+const HELP := {
+	"world": "View the entire world.",
+	"puzzle": "View the obelisk puzzle.",
+	"spell": "Cast an adventure spell.",
+	"dig": "Dig for the Ultimate Artifact.",
+	"okay": "Exit this menu without doing anything.",
+}
+
 signal closed
 signal puzzle_requested
 signal world_requested
@@ -115,5 +124,7 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
-		_on_action("okay")
+		for action: String in _buttons:
+			if (_buttons[action] as IcnButton).get_global_rect().has_point(event.position):
+				MessageBox.present(self, HELP[action], MessageBox.HOLD, [], false)
 		get_viewport().set_input_as_handled()

@@ -66,6 +66,10 @@ static func calculate_model_max_move(model: HeroModel, objects: Array = [],
 		side: int = 0, ai_level: int = 0) -> int:
 	if model == null:
 		return 60
+	var game := _get_game()
+	if game != null and game.game_mode == &"campaign" and game.campaign != null \
+			and model.tile == CampaignCatalog.goal_tile(game.campaign.mission_id()):
+		return 0
 	var amount := calculate_max_move(model.army)
 	if model.travel_mode == &"sea":
 		var sorceress := model.hero_class == "sorceress"
@@ -111,48 +115,21 @@ static func step_cost(a: Vector2i, b: Vector2i, map: MapData = null,
 	var is_diag := (d.x != 0 and d.y != 0)
 	return cost_diagonal if is_diag else cost_straight
 
-var _cached_movement_tile: Vector2i = Vector2i(-1, -1)
-var _cached_movement_mp: int = -1
-var _cached_movement_mode: StringName = &""
-var _cached_can_move: bool = false
-
-## Returns true if the hero has enough movement points to make at least one step
-## to an adjacent passable tile on the map. If map is null, returns true if move_points >= 4.
+## Whether the hero can pay a straight step out of his cell, whatever stands
+## around it (heroes.exe 0x76afc).
 func has_enough_movement_to_move() -> bool:
-	if move_points < 4:
-		return false
-	if map == null:
-		return true
-	if tile == _cached_movement_tile and move_points == _cached_movement_mp and travel_mode == _cached_movement_mode:
-		return _cached_can_move
+	return move_points >= _straight_cost(tile)
 
-	# Water is impassable in the land grid, so a sailing hero would read as
-	# stuck in open sea without this.
-	var at_sea := travel_mode == &"sea"
-	var can_move := false
+## Pay for a step. What is left is lost when it cannot pay a straight step out
+## of `onto`: the cell stepped on, or that of an object taken from beside it
+## (heroes.exe 0xa8575, 0xa801e).
+func pay_step(cost: int, onto: Vector2i) -> void:
+	move_points = maxi(0, move_points - cost)
+	if move_points < _straight_cost(onto):
+		move_points = 0
 
-	for dx in range(-1, 2):
-		for dy in range(-1, 2):
-			if dx == 0 and dy == 0:
-				continue
-			var target_tile := tile + Vector2i(dx, dy)
-			if target_tile.x >= 0 and target_tile.x < map.width and target_tile.y >= 0 and target_tile.y < map.height:
-				if map.is_passable(target_tile.x, target_tile.y) \
-						or (at_sea and map.is_water(target_tile)):
-					var cost := step_cost(tile, target_tile, map, at_sea, hero_class)
-					var straight_cost := step_cost(tile,
-							tile + Vector2i.RIGHT, map, at_sea, hero_class)
-					if move_points >= mini(cost, straight_cost):
-						can_move = true
-						break
-		if can_move:
-			break
-	_cached_movement_tile = tile
-	_cached_movement_mp = move_points
-	_cached_movement_mode = travel_mode
-	_cached_can_move = can_move
-	return _cached_can_move
-
+func _straight_cost(from: Vector2i) -> int:
+	return step_cost(from, from + Vector2i.RIGHT, map, travel_mode == &"sea", hero_class)
 
 var tile: Vector2i = Vector2i.ZERO
 var planned_dest: Vector2i = Vector2i(-1, -1)

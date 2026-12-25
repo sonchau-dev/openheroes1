@@ -3,17 +3,11 @@ extends RefCounted
 ## exp), Fountain / Faerie Ring (+1 luck), Oasis (+1 morale), Statue (+2 morale)
 ## — values cited from data/knowledge_base/adventure-object-catalog.md.
 ##
-## Duration semantics: the note says Gazebo is a TRUE one-time-per-hero grant
-## (permanent), while the Fountain/Faerie Ring/Oasis/Statue family is really
-## "+N until the hero's next battle, then resets" — NOT a permanent one-time.
-## Per-battle morale/luck values live in HeroModel's temporary fields. Battle
-## completion clears those fields and reopens each visited object's gate.
-##
-## The handler READS `params.once`. `once == "per_hero"`
-## (Gazebo) and `once == "per_battle"` (Fountain/Faerie Ring/Oasis/Statue)
-## both use visited_by to prevent stacking before combat; only per_battle visits
-## are recorded on the hero for reopening afterward. An unknown/missing `once`
-## value defaults to per_hero gating and emits a push_warning.
+## `params.once` "per_hero" (Gazebo) is a permanent grant, once per hero and
+## gazebo. "per_battle" (Fountain, Faerie Ring, Oasis, Statue, Buoy) lasts to
+## the end of the hero's next battle; until then the hero carries one flag per
+## KIND of site (heroes.exe hero +0xae, 0xb2bee), so a second fountain does
+## nothing. Our flag is the bonus's own line in his modifier list.
 
 ## Authentic flavor text (human-supplied reference screenshot of this
 ## project's own Statue visit dialog — same corroboration precedent as
@@ -48,7 +42,7 @@ const MSG_BUOY_REVISITED := "Your men spot a navigational buoy, confirming that 
 
 func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 	var r := VisitResult.new()
-	if obj.was_visited_by(ctx.hero_id):
+	if obj.spent_for(ctx.hero_model, ctx.hero_id):
 		match obj.type:
 			"statue": r.message = MSG_STATUE_REVISITED
 			"fountain": r.message = MSG_FOUNTAIN_REVISITED
@@ -62,42 +56,22 @@ func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 		return r
 	var stat := String(obj.params.get("stat", ""))
 	var amount := int(obj.params.get("amount", 0))
-	var once := String(obj.params.get("once", ""))
-	match once:
-		"per_hero":
-			pass  # Gazebo family: true permanent one-time-per-hero grant.
-		"per_battle":
-			pass  # Fountain/Faerie Ring/Oasis/Statue: until next battle.
-		_:
-			push_warning("stat_boost: object id=%d type=%s has unknown/missing 'once' param (%s); defaulting to per_hero (permanent) gating" % [obj.id, obj.type, once])
 	if ctx.hero_model != null:
 		match stat:
 			"exp":
 				ctx.hero_model.grant_experience(amount, Game.rng)
 			"luck":
-				if once == "per_battle":
-					var tag := ""
-					match obj.type:
-						"faerie_ring": tag = "Faerie ring visited +%d" % amount
-						"fountain": tag = "Fountain visited +%d" % amount
-						_: tag = "%s visited +%d" % [obj.type.capitalize(), amount]
-					ctx.hero_model.add_temporary_luck_modifier(tag, amount)
+				if obj.is_battle_bonus():
+					ctx.hero_model.add_temporary_luck_modifier(obj.battle_bonus_tag(), amount)
 				else:
 					ctx.hero_model.luck += amount
 			"morale":
-				if once == "per_battle":
-					var tag := ""
-					match obj.type:
-						"oasis": tag = "Oasis visited +%d" % amount
-						"statue": tag = "Statue visited +%d" % amount
-						"buoy": tag = "Buoy visited +%d" % amount
-						_: tag = "%s visited +%d" % [obj.type.capitalize(), amount]
-					ctx.hero_model.add_temporary_morale_modifier(tag, amount)
+				if obj.is_battle_bonus():
+					ctx.hero_model.add_temporary_morale_modifier(obj.battle_bonus_tag(), amount)
 				else:
 					ctx.hero_model.morale += amount
-		if once == "per_battle":
-			ctx.hero_model.record_battle_booster_visit(obj.id, ctx.hero_id)
-	obj.mark_visited(ctx.hero_id)
+	if not obj.is_battle_bonus():
+		obj.mark_visited(ctx.hero_id)
 	match obj.type:
 		"statue": r.message = MSG_STATUE
 		"fountain": r.message = MSG_FOUNTAIN
@@ -107,8 +81,7 @@ func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 		"buoy": r.message = MSG_BUOY
 		_: r.message = _grant_message(stat, amount)
 	r.show_dialog = true
-	# NOT consumed: boosters stay on the map (visited_by, not obj.consumed, is
-	# what gates re-collection per hero).
+	# Never consumed: boosters stay on the map.
 	return r
 
 static func _grant_message(stat: String, amount: int) -> String:

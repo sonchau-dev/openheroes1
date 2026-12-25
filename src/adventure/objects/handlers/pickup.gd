@@ -10,6 +10,8 @@ const SKELETON_GOLD := 1000
 const CAMPFIRE_MESSAGE := "Ransacking an enemy camp, you discover a hidden cache of treasures."
 ## heroes.exe message 0x4c, followed by the artifact name.
 const SKELETON_FIND := "Skeleton\n\nYou come upon the remains of an unfortunate adventurer.  Searching through the tattered clothing, you find %s"
+## heroes.exe data 0x289a and 0x28a3.
+const SKELETON_FULL := "Treasure."
 ## heroes.exe message 0x4b.
 const SKELETON_NOTHING := "Skeleton\n\nYou come upon the remains of an unfortunate adventurer.  Searching through the tattered clothing, you find nothing."
 
@@ -115,7 +117,7 @@ func _visit_campfire(obj: MapObject) -> VisitResult:
 ## search, so a revisit never re-rolls and `consumed` stays false.
 ## A find is a random artifact from the world's remaining pool, or 1000 gold
 ## when none is left (0xb4ea4, 0xb4f85). A hero already carrying a full load
-## gets the full-load message and the artifact is lost, flag dropped anyway.
+## reads "Treasure." over 1000 gold and gets neither (0xb2ec8 never pays it).
 ## Objects built outside the allocator (hand-authored maps, tests) roll here
 ## from `params.chance`, so they behave the same on the first visit.
 func _visit_skeleton(obj: MapObject, ctx: VisitContext) -> VisitResult:
@@ -136,7 +138,7 @@ func _visit_skeleton(obj: MapObject, ctx: VisitContext) -> VisitResult:
 		return r
 	var hero := ctx.hero_model
 	if hero != null and hero.artifacts.size() >= hero.artifact_capacity():
-		r.message = ArtifactPickup.FULL_LOAD_MESSAGE
+		r.message = SKELETON_FULL
 		return r
 	if artifact == "":
 		r.granted = {"gold": SKELETON_GOLD}

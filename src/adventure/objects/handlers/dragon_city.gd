@@ -38,7 +38,7 @@ func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 	# Authentic HOMM1: Dragons defend the city against rival attack (homm1-native-data.md §3.12:
 	# "defends itself for you in case of attack"; heroes.exe: "will defend the city for you in case of attack").
 	if dc.is_armed() and dc.owner != ctx.player_side:
-		r.start_battle = dc.guard
+		r.start_battle = dc.defenders()
 		return r
 	# If city is ever unguarded (e.g. guard is empty), capture on walkover.
 	dc.owner = ctx.player_side

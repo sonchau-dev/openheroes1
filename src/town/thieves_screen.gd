@@ -48,63 +48,6 @@ static func unlocked_row_count(guild_count: int) -> int:
 		return 3
 	return 0
 
-static func intel(players: Array, human_side: int = -1) -> Array:
-	return _extract_intel(players, human_side)
-
-static func _extract_intel(players: Array, exclude_side: int) -> Array:
-	var result: Array = []
-	for p: PlayerState in players:
-		if p == null:
-			continue
-		if exclude_side >= 0 and p.side == exclude_side:
-			continue
-		var towns := 0
-		var castles := 0
-		var strength := 0.0
-		if p.owns_town:
-			if not p.towns.is_empty():
-				towns = p.towns.size()
-				for town: TownModel in p.towns:
-					if town.has_castle:
-						castles += 1
-					strength += ArmyStrength.of(town.army)
-			elif p.town != null:
-				towns = 1
-				if p.town.has_castle:
-					castles += 1
-				strength += ArmyStrength.of(p.town.army)
-		for hero: HeroModel in p.heroes:
-			strength += ArmyStrength.of(hero.army)
-		var heroes := p.heroes.size()
-		if heroes == 0 and p.hero_model != null:
-			heroes = 1
-			strength += ArmyStrength.of(p.hero_model.army)
-		result.append({
-			"side": p.side,
-			"color": clampi(int(p.crest_idx / 4), 0, 3),
-			"towns": towns,
-			"castles": castles,
-			"heroes": heroes,
-			"gold": p.gold(),
-			"common_resources": int(p.resources.get("wood", 0))
-					+ int(p.resources.get("crystal", 0))
-					+ int(p.resources.get("ore", 0)),
-			"rare_resources": int(p.resources.get("gems", 0))
-					+ int(p.resources.get("sulfur", 0))
-					+ int(p.resources.get("mercury", 0)),
-			"obelisks": p.puzzle_pieces.size(),
-			"army_strength": int(round(strength)),
-		})
-	return result
-
-static func rankings(players: Array) -> Dictionary:
-	var rows := _extract_intel(players, -1)
-	var result := {}
-	for definition: Dictionary in ROWS:
-		var key := String(definition["key"])
-		result[key] = OracleScreen.rank_columns(rows, key)
-	return result
-
 func open(players: Array, human_side: int = 0, guild_count: int = -1) -> void:
 	layer = 210
 
@@ -132,7 +75,7 @@ func open(players: Array, human_side: int = 0, guild_count: int = -1) -> void:
 				Color8(240, 240, 240), HORIZONTAL_ALIGNMENT_CENTER)
 
 	var num_rows: int = unlocked_row_count(guild_count)
-	var ranked := rankings(players)
+	var ranked := OracleScreen.rankings(players)
 	for row_index in ROWS.size():
 		var definition: Dictionary = ROWS[row_index]
 		UiKit.add_label_rect(self, String(definition["label"]),

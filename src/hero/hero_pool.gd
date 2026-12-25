@@ -8,6 +8,8 @@ extends RefCounted
 
 const COST := 2500
 
+const CLASSES := ["knight", "barbarian", "sorceress", "warlock"]
+
 const HEROES_BY_CLASS := {
 	"knight": [
 		"Lord Kilburn", "Lord Haart", "Sir Gallant", "Arturius", "Tyro",
@@ -39,7 +41,7 @@ func setup(rng: RandomNumberGenerator = null, num_players: int = 4) -> void:
 	tavern_slots.clear()
 
 	for class_idx in 4:
-		var class_name_str: String = ["knight", "barbarian", "sorceress", "warlock"][class_idx]
+		var class_name_str: String = CLASSES[class_idx]
 		var names: Array = HEROES_BY_CLASS[class_name_str]
 		for i in names.size():
 			var h_name: String = names[i]
@@ -87,12 +89,7 @@ static func _ensure_hero_stats(h: HeroModel, rng: RandomNumberGenerator) -> void
 		h.kept_surrender_army = false
 
 static func _class_index(class_str: String) -> int:
-	match class_str:
-		"knight": return 0
-		"barbarian": return 1
-		"sorceress": return 2
-		"warlock": return 3
-		_: return -1
+	return CLASSES.find(class_str)
 
 func get_hero(hero_name: String) -> HeroModel:
 	for h in all_heroes:
@@ -100,10 +97,19 @@ func get_hero(hero_name: String) -> HeroModel:
 			return h
 	return null
 
+## Hero `id` (0 to 35, his portrait number) out of the pool.
+func take_hero(id: int, rng: RandomNumberGenerator) -> HeroModel:
+	for h in all_heroes:
+		if h.portrait_idx == id:
+			free_queue.erase(h)
+			_ensure_hero_stats(h, rng)
+			return h
+	return take_hero_for_faction(id / 9, rng)
+
 func take_hero_for_faction(faction: int, rng: RandomNumberGenerator = null) -> HeroModel:
 	if rng == null:
 		rng = RandomNumberGenerator.new()
-	var class_str: String = ["knight", "barbarian", "sorceress", "warlock"][clampi(faction, 0, 3)]
+	var class_str: String = CLASSES[clampi(faction, 0, 3)]
 	var matching_indices: Array[int] = []
 	for i in free_queue.size():
 		if free_queue[i].hero_class == class_str:
@@ -118,93 +124,83 @@ func take_hero_for_faction(faction: int, rng: RandomNumberGenerator = null) -> H
 	_ensure_hero_stats(h, rng)
 	return h
 
-func _pick_free_hero(rng: RandomNumberGenerator, exclude_class_idx: int = -1) -> HeroModel:
-	var classes := [0, 1, 2, 3]
-	if exclude_class_idx >= 0 and classes.has(exclude_class_idx):
-		classes.erase(exclude_class_idx)
-
-	var pick_idx := rng.randi_range(0, classes.size() - 1)
-	var chosen_class: int = classes[pick_idx]
-	var class_str: String = ["knight", "barbarian", "sorceress", "warlock"][chosen_class]
-
-	var matching_indices: Array[int] = []
-	for i in free_queue.size():
-		if free_queue[i].hero_class == class_str:
-			matching_indices.append(i)
-	var h: HeroModel = null
-	if not matching_indices.is_empty():
-		var chosen_idx: int = matching_indices[rng.randi_range(0, matching_indices.size() - 1)]
-		h = free_queue.pop_at(chosen_idx)
-	else:
-		var allowed_indices: Array[int] = []
-		for i in free_queue.size():
-			var c_idx := _class_index(free_queue[i].hero_class)
-			if classes.has(c_idx):
-				allowed_indices.append(i)
-		if not allowed_indices.is_empty():
-			var chosen_idx: int = allowed_indices[rng.randi_range(0, allowed_indices.size() - 1)]
-			h = free_queue.pop_at(chosen_idx)
-		elif not free_queue.is_empty():
-			var any_pick := rng.randi_range(0, free_queue.size() - 1)
-			h = free_queue.pop_at(any_pick)
+## A random free hero of the class, or of any class when it has none left
+## (heroes.exe 0x77514). It stays free: _seat() takes it out of the pool.
+func _pick_free_hero(class_idx: int, rng: RandomNumberGenerator) -> HeroModel:
+	var choices := free_queue.filter(func(h: HeroModel) -> bool:
+		return h.hero_class == CLASSES[class_idx])
+	if choices.is_empty():
+		choices = free_queue
+	if choices.is_empty():
+		return null
+	var h: HeroModel = choices[rng.randi_range(0, choices.size() - 1)]
 	_ensure_hero_stats(h, rng)
 	return h
 
-func _fill_tavern_slots(side: int, rng: RandomNumberGenerator = null) -> void:
-	if rng == null:
-		rng = RandomNumberGenerator.new()
-	var slots: Array = tavern_slots.get(side, [])
-	while slots.size() < 2:
-		slots.append(null)
+func _slots(side: int) -> Array:
+	if not tavern_slots.has(side):
+		tavern_slots[side] = [null, null]
+	return tavern_slots[side]
 
+## Puts `h` in a slot and takes it out of the free pool.
+func _seat(side: int, slot: int, h: HeroModel) -> void:
+	_slots(side)[slot] = h
+	free_queue.erase(h)
+
+## The class of a slot is the other slot's plus one to three, so it differs.
+static func _next_class(class_idx: int, rng: RandomNumberGenerator) -> int:
+	return (class_idx + rng.randi_range(1, 3)) % 4
+
+## `left_class` -1 draws the left hero's class (0x7bb70).
+func _fill_tavern_slots(side: int, rng: RandomNumberGenerator, left_class := -1) -> void:
+	var slots := _slots(side)
 	if slots[0] == null:
-		slots[0] = _pick_free_hero(rng, -1)
-
+		_seat(side, 0, _pick_free_hero(left_class if left_class >= 0 else rng.randi_range(0, 3), rng))
 	if slots[1] == null:
-		var left_class := _class_index(slots[0].hero_class) if slots[0] != null else -1
-		slots[1] = _pick_free_hero(rng, left_class)
-
-	tavern_slots[side] = slots
+		_seat(side, 1, _pick_free_hero(_next_class(_class_index(slots[0].hero_class)
+				if slots[0] != null else 0, rng), rng))
 
 ## Draw the two tavern heroes of every listed side that has none yet. The game
 ## calls this once all starting heroes are placed: heroes.exe keeps both slots in
 ## the player block from day 1, so a hero beaten mid-week goes to the free pool
-## and only reaches a tavern on a hire or the weekly refresh.
-func fill_taverns(sides: Array, rng: RandomNumberGenerator = null) -> void:
-	for side in sides:
-		_fill_tavern_slots(int(side), rng)
+## and only reaches a tavern on a hire or the weekly refresh. `left_classes`
+## (side -> class) fixes the left hero's class, as a campaign does.
+func fill_taverns(sides: Array, rng: RandomNumberGenerator, left_classes := {}) -> void:
+	for side: int in sides:
+		_fill_tavern_slots(side, rng, int(left_classes.get(side, -1)))
 
-func tavern_candidates(player_side: int, rng: RandomNumberGenerator = null, returning: Array = []) -> Array[HeroModel]:
+func tavern_candidates(player_side: int, rng: RandomNumberGenerator = null) -> Array[HeroModel]:
 	if rng == null:
 		rng = RandomNumberGenerator.new()
 	_fill_tavern_slots(player_side, rng)
-	var slots: Array = tavern_slots.get(player_side, [])
 	var res: Array[HeroModel] = []
-	for h in slots:
-		if h is HeroModel:
-			res.append(h)
-	for r in returning:
-		if r is HeroModel and not res.has(r):
-			res.push_front(r)
-			if res.size() > 2:
-				res = res.slice(0, 2)
+	res.assign(_slots(player_side).filter(func(h: Variant) -> bool: return h != null))
 	return res
 
-func on_hero_hired(hero: HeroModel, side: int, rng: RandomNumberGenerator = null) -> void:
+## The bought slot refills with another class than the slot beside it (the
+## town window); a computer's with any class (0x7539c). After a weekly refresh
+## the same hero can sit in several taverns: those refill with a Knight, as the
+## check heroes.exe runs before anyone can hire again does.
+func on_hero_hired(hero: HeroModel, side: int, rng: RandomNumberGenerator = null, computer := false) -> void:
 	if rng == null:
 		rng = RandomNumberGenerator.new()
-	var slots: Array = tavern_slots.get(side, [])
+	free_queue.erase(hero)
+	var slots := _slots(side)
 	var idx := slots.find(hero)
-	if idx < 0:
-		return
-	slots[idx] = null
-	var other_idx := 1 - idx
-	var other_hero: HeroModel = slots[other_idx] if other_idx < slots.size() else null
-	var exclude_class := _class_index(other_hero.hero_class) if other_hero != null else -1
-	slots[idx] = _pick_free_hero(rng, exclude_class)
-	tavern_slots[side] = slots
+	if idx >= 0:
+		var other: HeroModel = slots[1 - idx]
+		var class_idx := rng.randi_range(0, 3)
+		if not computer and other != null:
+			class_idx = _next_class(_class_index(other.hero_class), rng)
+		_seat(side, idx, _pick_free_hero(class_idx, rng))
+	for s: int in tavern_slots:
+		for i in 2:
+			if tavern_slots[s][i] == hero:
+				_seat(s, i, _pick_free_hero(0, rng))
 
-func release_hero(hero: HeroModel, rng: RandomNumberGenerator = null, to_back: bool = false) -> void:
+## Dismissed or beaten: free again with a fresh army and whatever artifacts
+## nobody took from him (heroes.exe 0xb1ab8, 0xb1d74).
+func release_hero(hero: HeroModel, rng: RandomNumberGenerator = null) -> void:
 	if hero == null:
 		return
 	if rng == null:
@@ -216,20 +212,15 @@ func release_hero(hero: HeroModel, rng: RandomNumberGenerator = null, to_back: b
 	hero.planned_dest = Vector2i(-1, -1)
 	hero.carried_boat_id = -1
 	hero.travel_mode = &"land"
-	hero.cowardice = 0
-	hero.temporary_morale = 0
-	hero.temporary_luck = 0
-	hero.temporary_morale_modifiers.clear()
-	hero.temporary_luck_modifiers.clear()
-	hero.battle_booster_visits.clear()
-	hero.artifacts = []
+	hero.consume_battle_modifiers()
+	_free(hero)
 
-	if not free_queue.has(hero):
-		if to_back:
-			free_queue.append(hero)
-		else:
-			free_queue.push_front(hero)
+func _free(hero: HeroModel) -> void:
+	if hero != null and not free_queue.has(hero):
+		free_queue.append(hero)
 
+## A hero who fled or surrendered takes one of his player's two slots at
+## random; the hero who sat there is free again (heroes.exe 0xb1ccd, 0xb1f49).
 func return_to_tavern(hero: HeroModel, side: int, preserve_army: bool, rng: RandomNumberGenerator = null) -> void:
 	if hero == null:
 		return
@@ -243,60 +234,34 @@ func return_to_tavern(hero: HeroModel, side: int, preserve_army: bool, rng: Rand
 	hero.planned_dest = Vector2i(-1, -1)
 	hero.carried_boat_id = -1
 	hero.travel_mode = &"land"
+	var slot := rng.randi_range(0, 1)
+	_leave_tavern(_slots(side)[slot])
+	_seat(side, slot, hero)
 
-	free_queue.erase(hero)
+## heroes.exe 0x7fe41 only unmarks a returning hero (0x52e9f 0x40 -> 0xff):
+## a retreated or surrendered hero rejoins the pool with its artifacts and army.
+## Only the owner's re-hire that week keeps a surrendered army whole; a hire
+## from the pool re-rolls the first slots as heroes.exe does.
+func _leave_tavern(hero: HeroModel) -> void:
+	if hero == null or free_queue.has(hero):
+		return
+	hero.cowardice = 0
+	hero.kept_surrender_army = false
+	_free(hero)
 
-	var slots: Array = tavern_slots.get(side, [null, null])
-	while slots.size() < 2:
-		slots.append(null)
-	if slots[0] != hero:
-		if slots[1] == hero:
-			slots[1] = slots[0]
-			slots[0] = hero
-		else:
-			var displaced: HeroModel = slots[1]
-			slots[1] = slots[0]
-			slots[0] = hero
-			if displaced != null and not free_queue.has(displaced):
-				free_queue.push_front(displaced)
-	tavern_slots[side] = slots
-
+## Both slots of every player change (0x7fe22..0x7fe70). One chain of classes
+## runs through all four players from the Knight on, so player 1's left hero is
+## never a Knight. The new heroes stay free, so two taverns can show the same.
 func weekly_refresh(sides: Array, rng: RandomNumberGenerator = null) -> void:
 	if rng == null:
 		rng = RandomNumberGenerator.new()
-	for side in sides:
-		var slots: Array = tavern_slots.get(side, [null, null])
-		while slots.size() < 2:
-			slots.append(null)
-
-		# heroes.exe 0x7fe41 only unmarks a returning hero (0x52e9f 0x40 -> 0xff):
-		# a retreated or surrendered hero rejoins the pool with its artifacts
-		# and army. Only the owner's re-hire that week keeps a surrendered army
-		# whole; a hire from the pool re-rolls the first slots as heroes.exe does.
-		# Left slot leaves first, immediately becoming available
-		var departing_left: HeroModel = slots[0]
-		if departing_left != null:
-			slots[0] = null
-			if not free_queue.has(departing_left):
-				departing_left.cowardice = 0
-				departing_left.kept_surrender_army = false
-				free_queue.append(departing_left)
-
-		slots[0] = _pick_free_hero(rng, -1)
-
-		# Right slot leaves, immediately becoming available
-		var departing_right: HeroModel = slots[1]
-		if departing_right != null:
-			slots[1] = null
-			if not free_queue.has(departing_right):
-				departing_right.cowardice = 0
-				departing_right.kept_surrender_army = false
-				free_queue.append(departing_right)
-
-		var left_class := _class_index(slots[0].hero_class) if slots[0] != null else -1
-		slots[1] = _pick_free_hero(rng, left_class)
-
-		tavern_slots[side] = slots
+	var class_idx := 0
+	for side in 4:
+		for slot in 2:
+			class_idx = _next_class(class_idx, rng)
+			if side in sides:
+				_leave_tavern(_slots(side)[slot])
+				_slots(side)[slot] = _pick_free_hero(class_idx, rng)
 
 ## Make the kingdoms' hero objects the pool's own: a hero a player holds or
 ## has returning replaces the pool's copy of that name and leaves the free queue.
@@ -365,7 +330,7 @@ static func candidates(rng: RandomNumberGenerator, taken: Array, _town_faction: 
 	var game_node = tree.root.get_node_or_null("Game") if tree != null and tree.root != null else null
 	if game_node != null and game_node.state != null and game_node.state.hero_pool != null:
 		var side := player_side if player_side >= 0 else 0
-		return game_node.state.hero_pool.tavern_candidates(side, rng, returning)
+		return game_node.state.hero_pool.tavern_candidates(side, rng)
 
 	var result: Array[HeroModel] = []
 	var used := taken.duplicate()

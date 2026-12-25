@@ -28,7 +28,7 @@ signal route_changed
 signal town_selected(town: TownObject)
 signal town_double_clicked(town: TownObject)
 signal hero_double_clicked
-signal hero_selected
+signal hero_selected(tile: Vector2i)
 
 signal inspect_requested(screen_pos: Vector2, world_pos: Vector2)
 signal inspect_dismissed
@@ -112,6 +112,7 @@ var _cursor_cache: Dictionary = {}
 var _cur_id: int = -1
 var _last_hover_dest: Vector2i = Vector2i(-1, -1)
 var _last_hover_hero_tile: Vector2i = Vector2i(-1, -1)
+var _last_hover_no_hero := false
 var _route_field: Dictionary = {}
 var _route_field_key := ""
 ## The acting human's fog; null (tests, tools) routes as if all is explored.
@@ -165,16 +166,16 @@ func _route_field_land_key(from: Vector2i, blocked: Dictionary) -> String:
 func _find_path(from: Vector2i, to: Vector2i) -> Array:
 	var state: GameState = _state_fn.call() if _state_fn.is_valid() else null
 	var seen := fog.explored_cells() if fog != null else PackedByteArray()
-	if _hero != null and _hero.travel_mode == &"land" and _map.is_land(to) \
+	if _hero != null and _hero.travel_mode == &"land" and (_map.is_land(to) or _astar.wrecks.has(to)) \
 			and (state == null or state.boat_at(to) == null):
 		var target_guard := _astar.action_object_at(to) as NeutralStack
 		if target_guard == null or not target_guard.is_armed():
 			var blocked := _blocked_heroes_dict()
 			# Explored cells only grow, so their count tells one fog from the next.
-			var key := "%s:%d" % [_route_field_land_key(from, blocked), seen.count(1)]
+			var key := "%s:%d:%d" % [_route_field_land_key(from, blocked), seen.count(1), _hero.move_points]
 			if key != _route_field_key:
 				_route_field = Pathfinder.build_land_field(
-						_astar, from, _hero.hero_class, -1, -1, null, -1, {},
+						_astar, from, _hero.hero_class, _hero.move_points, null, -1, {},
 						Vector2i(-1, -1), blocked, false, seen)
 				_route_field_key = key
 			return Pathfinder.path_from_field(_route_field, to)
@@ -183,11 +184,9 @@ func _find_path(from: Vector2i, to: Vector2i) -> Array:
 	if _hero == null or state == null:
 		return Pathfinder.find(_astar, from, to, _map,
 				_hero.hero_class if _hero != null else "",
-				_hero.move_points if _hero != null else -1,
-				_hero.max_move_points if _hero != null else -1, seen)
+				_hero.move_points if _hero != null else -1, seen)
 	return Pathfinder.find_for(_astar, from, to, _map, state,
-			_hero.travel_mode, _hero.hero_class,
-			_hero.move_points, _hero.max_move_points, seen)
+			_hero.travel_mode, _hero.hero_class, _hero.move_points, seen)
 
 ## A hero at sea shares one cheapest-route field across hover updates, as the
 ## land branch above does; searching afresh per hovered tile took about a
@@ -205,12 +204,12 @@ func _find_sea_path(from: Vector2i, to: Vector2i, state: GameState,
 	for tile: Vector2i in heroes:
 		hero_parts.append("%d,%d" % [tile.x, tile.y])
 	var dyn_sig := _astar.dynamic_solid_signature() if _astar != null and _astar.has_dynamic_solids() else ""
-	var key := "sea:%d,%d:%s:%s:%s:%s:%d" % [from.x, from.y, _hero.hero_class,
+	var key := "sea:%d,%d:%s:%s:%s:%s:%d:%d" % [from.x, from.y, _hero.hero_class,
 			dyn_sig, ";".join(boat_parts),
-			";".join(hero_parts), seen.count(1)]
+			";".join(hero_parts), seen.count(1), _hero.move_points]
 	if key != _route_field_key:
 		_route_field = Pathfinder.build_sea_field(_astar, from,
-				_hero.hero_class, -1, boats, heroes, seen)
+				_hero.hero_class, -1, boats, heroes, seen, _hero.move_points)
 		_route_field_key = key
 	return Pathfinder.path_from_field(_route_field, to)
 
@@ -356,13 +355,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		if delta != Vector2i.ZERO:
 			if event.ctrl_pressed:
 				pan_requested.emit(Vector2(delta) * 32.0)
-			elif _hero != null and not _hero.is_moving():
+			elif _hero != null and not _town_selected() and not _hero.is_moving():
 				var dest := _hero.tile + delta
-				var path := _find_path(_hero.tile, dest)
-				if path.size() == 2:
+				# The arrows take the step itself (0xa8c21), not a route: into
+				# the dark too, and a ship onto a wreck.
+				if TravelRules.step_kind(_map, _astar, _state_fn.call() if _state_fn.is_valid() else null,
+						_hero.travel_mode, _hero.tile, dest) != TravelRules.INVALID:
 					cancel_route()
 					_consume()
-					path_confirmed.emit(path)
+					path_confirmed.emit([_hero.tile, dest])
 			return
 		if event.keycode == KEY_E:
 			end_turn_requested.emit()
@@ -454,41 +455,27 @@ func _unhandled_input(event: InputEvent) -> void:
 		var state: GameState = _state_fn.call() if _state_fn.is_valid() else null
 		var local_side := state.active_player_side if state != null else 0
 		var town: TownObject = _map.town_at(dest) if _map != null else null
-		if _enemy_hero_on(dest, state, local_side):
-			town = null   # a hostile hero beside the gate is a target, not the town
-		var is_friendly_town := (town != null and town.owner == local_side)
-		var is_town_selected: bool = bool(_selected_kind_fn.call() == 2) if _selected_kind_fn.is_valid() else false
-		var is_moving_to_town := (is_friendly_town and _hero != null and not is_town_selected \
-				and dest == town.action_tile and _hero.tile != dest)
+		if town != null and town.owner != local_side:
+			town = null
 
-		if mb.double_click:
-			if is_friendly_town and not is_moving_to_town:
-				cancel_route()
-				town_double_clicked.emit(town)
-				return
-			elif _hero != null and dest == _hero.tile:
-				cancel_route()
-				hero_double_clicked.emit()
-				return
-
-		if is_friendly_town and not is_moving_to_town:
-			cancel_route()
-			town_selected.emit(town)
-			return
-
-		if _hero == null:
+		if _hero == null or _town_selected():
+			# No hero is selected: only our own heroes and towns answer
+			# (heroes.exe 0x97c80).
+			if (_hero != null and dest == _hero.tile) or _friendly_hero_on(dest, state, local_side):
+				hero_selected.emit(dest)
+			elif town != null:
+				(town_double_clicked if mb.double_click else town_selected).emit(town)
 			return
 
 		if dest == _hero.tile:
-			if _pending_dest != Vector2i(-1, -1):
+			if _pending_dest != Vector2i(-1, -1) and not mb.double_click:
 				cancel_route()
 				return
-			var is_hero_selected := not is_town_selected
 			cancel_route()
-			if is_hero_selected:
-				hero_double_clicked.emit()
-			else:
-				hero_selected.emit()
+			hero_double_clicked.emit()
+			return
+		if town != null and _selects_town(town, dest):
+			(town_double_clicked if mb.double_click else town_selected).emit(town)
 			return
 		var path := _find_path(_hero.tile, dest)
 
@@ -496,29 +483,32 @@ func _unhandled_input(event: InputEvent) -> void:
 			cancel_route()
 			return
 		_consume()
-		if (dest == _pending_dest and _hero.planned_dest == dest) or mb.double_click:
-			# Second click on the same destination (or double-click): commit path.
-			_pending_dest = dest
-			_hero.planned_dest = dest
-			_pending_path = path
+		var g := _get_game()
+		var show_path_on: bool = bool(g.show_path) if (g != null and "show_path" in g) else true
+		var second_click := (dest == _pending_dest and _hero.planned_dest == dest) or mb.double_click
+		_pending_dest = dest
+		_hero.planned_dest = dest
+		_pending_path = path
+		# The first click shows the route, the second takes it. With Show Path
+		# off one click does, unless Ctrl is held or he cannot pay a step
+		# (heroes.exe 0x97bb3).
+		if _hero.has_enough_movement_to_move() \
+				and (second_click or not (show_path_on or Input.is_key_pressed(KEY_CTRL))):
 			commit_pending()
 		else:
-			var g := _get_game()
-			var show_path_on: bool = bool(g.show_path) if (g != null and "show_path" in g) else true
-			if not show_path_on and not Input.is_key_pressed(KEY_CTRL):
-				# 1-click movement when Show Path is disabled (unless Ctrl is held to trace path)
-				_pending_dest = dest
-				_hero.planned_dest = dest
-				_pending_path = path
-				commit_pending()
-			else:
-				# First click: show the route (green = reachable this turn, red = beyond).
-				_pending_dest = dest
-				_hero.planned_dest = dest
-				_pending_path = path
-				_trace_path_preview("click", path)
-				draw_path(path)
-				route_changed.emit()
+			_trace_path_preview("click", path)
+			draw_path(path)
+			route_changed.emit()
+
+## A town is selected, so no hero is.
+func _town_selected() -> bool:
+	return _selected_kind_fn.is_valid() and int(_selected_kind_fn.call()) == 2
+
+## While a hero is selected only a blocked cell between two other cells of our
+## castle, above and below it, selects the castle (heroes.exe 0x99123).
+func _selects_town(town: TownObject, t: Vector2i) -> bool:
+	return _astar != null and _astar.entry_mask(t) == 0 \
+			and _map.town_at(t + Vector2i.UP) == town and _map.town_at(t + Vector2i.DOWN) == town
 
 ## Pick the adventure cursor for the tile under the mouse.
 func _update_cursor(screen_pos: Vector2) -> void:
@@ -531,8 +521,11 @@ func _update_cursor(screen_pos: Vector2) -> void:
 	var world := _screen_to_world(screen_pos)
 	var dest := _destination_at_world(world)
 
-	if _hero != null and dest == _last_hover_dest and _hero.tile == _last_hover_hero_tile:
+	var no_hero := _hero == null or _town_selected()
+	if _hero != null and dest == _last_hover_dest and _hero.tile == _last_hover_hero_tile \
+			and no_hero == _last_hover_no_hero:
 		return
+	_last_hover_no_hero = no_hero
 	_last_hover_dest = dest
 	_last_hover_hero_tile = _hero.tile if _hero != null else Vector2i(-1, -1)
 
@@ -548,6 +541,9 @@ func _update_cursor(screen_pos: Vector2) -> void:
 	# (0x98e8b, rule 8), and the manual calls the cursor "brings the 'active'
 	# hero to him, ready to exchange troops and artifacts".
 	if _friendly_hero_on(dest, state, local_side):
+		if no_hero:
+			_set_cursor(CUR_HERO)
+			return
 		var meet_path := _find_path(_hero.tile, dest) if _hero != null else []
 		_set_cursor(CUR_MEET + 6 * _day_badge(meet_path))
 		return
@@ -555,22 +551,19 @@ func _update_cursor(screen_pos: Vector2) -> void:
 	if _enemy_hero_on(dest, state, local_side):
 		town = null
 	if town != null and town.owner == local_side:
-		var is_town_selected: bool = bool(_selected_kind_fn.call() == 2) if _selected_kind_fn.is_valid() else false
 		# With no hero selected every cell of our castle shows the castle
 		# (rule 2). With one, only a blocked cell between castle cells above
 		# and below does (rule 4); other blocked cells show the pointer, and
 		# the gate and open cells fall to the general rule, so a gate inside
 		# a guard zone wears the sword.
-		if _hero == null or is_town_selected:
+		if no_hero:
 			_set_cursor(CUR_CASTLE)
 			return
 		if _astar != null and _astar.entry_mask(dest) == 0:
-			var between := _map.town_at(dest + Vector2i.UP) == town \
-					and _map.town_at(dest + Vector2i.DOWN) == town
-			_set_cursor(CUR_CASTLE if between else CUR_POINT)
+			_set_cursor(CUR_CASTLE if _selects_town(town, dest) else CUR_POINT)
 			return
 
-	if _hero == null:
+	if no_hero:
 		_set_cursor(CUR_POINT)
 		return
 
@@ -949,7 +942,7 @@ static func _get_game() -> Node:
 func commit_pending() -> void:
 	if _input_blocked:
 		return
-	if _hero == null or _hero.is_moving() or not _hero.has_enough_movement_to_move():
+	if _hero == null or _town_selected() or _hero.is_moving() or not _hero.has_enough_movement_to_move():
 		return
 	if _hero.planned_dest == Vector2i(-1, -1) or _hero.planned_dest == _hero.tile:
 		return

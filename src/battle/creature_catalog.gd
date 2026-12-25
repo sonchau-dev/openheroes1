@@ -29,6 +29,12 @@ static func art(unit: String) -> Dictionary:
 static func native_id(unit: String) -> int:
 	return int(stats(unit).get("native_id", -1))
 
+static func unit_of(id: int) -> String:
+	for unit: String in all_units():
+		if native_id(unit) == id:
+			return unit
+	return ""
+
 const CARD_DIR := "res://assets/art/monsters/"
 ## monsters.icn frames are cropped to the creature. Each carries an offset inside
 ## a 70x70 card whose feet sit on the bottom edge, so a card has to be drawn at

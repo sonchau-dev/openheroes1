@@ -87,38 +87,8 @@ static func new_week(parent: Node, message: String) -> CanvasLayer:
 	dlg.call("setup", message, false)
 	return dlg
 
-## Town Portal with more than one friendly town: pick which one to jump to.
-static func town_picker(parent: Node, towns: Array, on_pick: Callable) -> void:
-	var dlg := CanvasLayer.new()
-	dlg.layer = 200
-	parent.add_child(dlg)
-	var dim := ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.6)
-	dim.position = Vector2.ZERO
-	dim.size = Vector2(640, 480)
-	dlg.add_child(dim)
-	var panel := PanelContainer.new()
-	panel.position = Vector2(220, 140)
-	panel.custom_minimum_size = Vector2(200, 40.0 + towns.size() * 28.0)
-	dlg.add_child(panel)
-	var box := VBoxContainer.new()
-	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	panel.add_child(box)
-	var title := Label.new()
-	title.text = "Choose a town"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(title)
-	for t: Vector2i in towns:
-		var btn := Button.new()
-		btn.text = "Town (%d, %d)" % [t.x, t.y]
-		btn.pressed.connect(func():
-			dlg.queue_free()
-			on_pick.call(t)
-		)
-		box.add_child(btn)
-
 ## Generic N-button choice dialog (chest gold-vs-exp, etc. — VisitResult.choice).
-## on_pick receives the chosen option's index; same plain-panel style as town_picker.
+## on_pick receives the chosen option's index; a plain panel.
 static func choice(parent: Node, prompt: String, labels: Array, metadata: Dictionary,
 		on_pick: Callable) -> void:
 	var choice_type := String(metadata.get("type", ""))
@@ -127,10 +97,6 @@ static func choice(parent: Node, prompt: String, labels: Array, metadata: Dictio
 		return
 	if choice_type == "event_enter":
 		event_choice(parent, String(metadata.get("title", "")), prompt, on_pick)
-		return
-	if choice_type == "demon_cave_death":
-		var death_dialog := demon_cave_info(parent, prompt)
-		death_dialog.connect("chosen", func(_idx: int): on_pick.call(0))
 		return
 	if choice_type == "artifact_paid":
 		var artifact_id := String(metadata.get("artifact_id", ""))

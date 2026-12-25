@@ -6,17 +6,13 @@ extends RefCounted
 ## HOMM1 expands the lowest accumulated movement cost first and retains the
 ## first predecessor when two routes have equal raw cost. Both details are
 ## visible in route.icn: a FIFO flood or goal-directed A* chooses different
-## equal-cost turns. Current movement points color/execute the selected route;
-## they do not change its geometry.
+## equal-cost turns. Neighbours are tried in heroes.exe's direction order
+## (data 0x1f828), which settles the ties: N, NE, E, SE, S, SW, W, NW, so an
+## odd index is a diagonal.
 
 const DIR_DELTAS: Array[Vector2i] = [
-	Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1), Vector2i(1, 0),
-	Vector2i(1, 1), Vector2i(0, 1), Vector2i(-1, 1), Vector2i(-1, 0),
-]
-
-const DIR_IS_DIAG: Array[bool] = [
-	true, false, true, false,
-	true, false, true, false,
+	Vector2i(0, -1), Vector2i(1, -1), Vector2i(1, 0), Vector2i(1, 1),
+	Vector2i(0, 1), Vector2i(-1, 1), Vector2i(-1, 0), Vector2i(-1, -1),
 ]
 
 const INF_COST: int = 1073741824 # 1 << 30
@@ -87,12 +83,18 @@ class Heap:
 static func build(map: MapData) -> PassabilityGrid:
 	return PassabilityGrid.new(map)
 
-## Inclusive land path from -> to. Movement values remain in the public
-## signature for callers that also use them while rendering/executing a route;
-## native route geometry is selected from raw movement costs only.
+## What a diagonal step costs with `left` movement for today (heroes.exe
+## 0x87e5c): the straight price when only that can still be paid, in the route
+## search (0x86b64, `left` = movement less the route's cost so far) as when
+## walking. Once today's movement is used up the price is the diagonal one.
+static func diagonal_price(straight: int, diagonal: int, left: int) -> int:
+	return straight if left >= straight and left < diagonal else diagonal
+
+## Inclusive land path from -> to. `current_move_points` prices today's last
+## diagonal (diagonal_price); -1 prices every step alike.
 static func find(grid: PassabilityGrid, from: Vector2i, to: Vector2i,
 		map: MapData = null, hero_class: String = "",
-		current_move_points: int = -1, max_move_points: int = -1,
+		current_move_points: int = -1,
 		seen: PackedByteArray = PackedByteArray(),
 		blocked: Dictionary = {}) -> Array:
 	if not _valid_endpoints(grid, from, to):
@@ -103,7 +105,7 @@ static func find(grid: PassabilityGrid, from: Vector2i, to: Vector2i,
 	if target_guard != null and not target_guard.is_armed():
 		target_guard = null
 	var field := build_land_field(grid, from, hero_class,
-			current_move_points, max_move_points, target_guard,
+			current_move_points, target_guard,
 			-1, {}, to, blocked, false, seen)
 	return path_from_field(field, to)
 
@@ -121,7 +123,7 @@ static func find(grid: PassabilityGrid, from: Vector2i, to: Vector2i,
 ## routes through fog.
 static func build_land_field(grid: PassabilityGrid, from: Vector2i,
 		hero_class: String = "", current_move_points: int = -1,
-		max_move_points: int = -1, target_guard: NeutralStack = null,
+		target_guard: NeutralStack = null,
 		max_cost: int = -1, boats: Dictionary = {},
 		target: Vector2i = Vector2i(-1, -1),
 		blocked: Dictionary = {}, ai_route := false,
@@ -157,7 +159,9 @@ static func build_land_field(grid: PassabilityGrid, from: Vector2i,
 		frontier.pop()
 		var cur_cost := frontier.pop_cost
 		var flat := frontier.pop_node
-		if cur_cost != costs[flat]:
+		# The original expands a label even after a cheaper one replaced it
+		# (0x86b64), which today's last diagonal can turn to account.
+		if cur_cost != costs[flat] and current_move_points < 0:
 			continue
 		if target_flat >= 0 and flat == target_flat:
 			break
@@ -168,15 +172,16 @@ static func build_land_field(grid: PassabilityGrid, from: Vector2i,
 				or blocked.has(cur) or boats.has(cur)):
 			continue
 		var straight: int = 4 if is_barbarian else int(grid.terrain_costs[flat])
-		var diagonal: int = 6 if is_barbarian else straight + (straight >> 1)
+		var diagonal := diagonal_price(straight, 6 if is_barbarian else straight + (straight >> 1),
+				current_move_points - cur_cost)
 		for d in 8:
 			var delta: Vector2i = DIR_DELTAS[d]
 			var nxt: Vector2i = cur + delta
-			if not grid.can_enter(cur, nxt) and not (boats.has(nxt) and can_board(grid, cur, nxt)):
+			if not grid.can_enter(cur, nxt) and not (boats.has(nxt) and grid.can_board(cur, nxt)):
 				continue
 			if delta.y > 0 and no_entry_from_above.has(nxt):
 				continue
-			var raw_cost: int = diagonal if DIR_IS_DIAG[d] else straight
+			var raw_cost: int = diagonal if (d & 1) == 1 else straight
 			var next_cost := cur_cost + raw_cost
 			if max_cost >= 0 and next_cost > max_cost:
 				continue
@@ -203,13 +208,6 @@ static func build_land_field(grid: PassabilityGrid, from: Vector2i,
 ## a detour round it (heroes.exe 0x8720a).
 const GUARD_PRUNE := 12
 
-## heroes.exe's direction order (data 0x1f828): N, NE, E, SE, S, SW, W, NW.
-## The planning search relaxes neighbours in it, which settles ties.
-const ORIG_DELTAS: Array[Vector2i] = [
-	Vector2i(0, -1), Vector2i(1, -1), Vector2i(1, 0), Vector2i(1, 1),
-	Vector2i(0, 1), Vector2i(-1, 1), Vector2i(-1, 0), Vector2i(-1, -1),
-]
-
 ## The original's own planning search (heroes.exe 0x86b64 with 0x877e8),
 ## on our grid. One record per cell holding its cost, whether its route has
 ## passed a monster, and which: a record that passed a monster never
@@ -218,7 +216,8 @@ const ORIG_DELTAS: Array[Vector2i] = [
 ## cost (at most 1024; a new label goes behind equal costs), and a popped
 ## label expands even if its cell's record has been replaced since. On
 ## popping: a monster's cell is passed if nothing has been, else the route
-## ends there; an object for which `ends` holds ends it; a cell in a
+## ends there, and so is another side's hero (0x86ea2; `blocked` holds
+## [hero, side] per cell and `passable` tells which); an object for which `ends` holds ends it; a cell in a
 ## monster's zone ends it when another monster guards it than the one
 ## passed, and otherwise makes its first guard the passed one. A zone
 ## neighbour holding a record that passed its own guard for less than the
@@ -268,7 +267,7 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 	rec_night.fill(-1)
 	# Queue entries: [cost, flat, dir, passed stack or null, passed?, night flat or -1]
 	var queue: Array = []
-	var relax := func(flat: int, c: int, d: int, guard_stack: NeutralStack, passed_flag: bool, night_at: int) -> void:
+	var relax := func(flat: int, c: int, d: int, guard_stack: Object, passed_flag: bool, night_at: int) -> void:
 		if max_cost >= 0 and c > max_cost:
 			return
 		if queue.size() >= 0x400:
@@ -281,7 +280,7 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 				return
 		var na := night_at
 		if na < 0 and move_left >= 0 and c > move_left and d >= 0:
-			var nd: Vector2i = ORIG_DELTAS[d]
+			var nd: Vector2i = DIR_DELTAS[d]
 			na = (flat / w - nd.y) * w + (flat % w - nd.x)
 		rec_cost[flat] = c
 		rec_flags[flat] = 1 | (4 if passed_flag else 0)
@@ -311,14 +310,20 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 			continue
 		var cur := Vector2i(flat % w, flat / w)
 		var rec_passed: bool = rec[4]
-		var rec_stack: NeutralStack = rec[3]
+		var rec_stack: Object = rec[3]
 		var passed: bool = rec_passed
-		var passed_stack: NeutralStack = rec_stack
+		var passed_stack: Object = rec_stack
 		if cur != from:
-			if boats.has(cur) or blocked.has(cur):
-				continue
+			var hero_there: Variant = blocked.get(cur)
 			var obj := grid.action_object_at(cur)
-			if obj is NeutralStack and stack_at.has(cur):
+			if hero_there != null:
+				if rec_passed or not (hero_there is Array and bool(passable.call(hero_there[0]))):
+					continue
+				passed = true
+				passed_stack = hero_there[0]
+			elif boats.has(cur):
+				continue
+			elif obj is NeutralStack and stack_at.has(cur):
 				if rec_passed:
 					continue
 				passed = true
@@ -341,19 +346,16 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 					passed = true
 					passed_stack = gs[0]
 		var straight: int = 4 if is_barbarian else int(grid.terrain_costs[flat])
-		var diagonal: int = 6 if is_barbarian else straight + (straight >> 1)
-		var left := move_left - cur_cost
-		var diag_price := diagonal
-		if move_left >= 0 and left < diagonal and left >= straight:
-			diag_price = straight
+		var diag_price := diagonal_price(straight, 6 if is_barbarian else straight + (straight >> 1),
+				move_left - cur_cost)
 		for d in 8:
-			var nxt: Vector2i = cur + ORIG_DELTAS[d]
+			var nxt: Vector2i = cur + DIR_DELTAS[d]
 			# A hero's cell is an object cell to the original (class 0xbd):
 			# a route may end there though our grid makes teammates solid.
 			var onto_hero := blocked.has(nxt) and grid.is_in_boundsv(nxt) and not grid.map.is_water(nxt)
-			if not grid.can_enter(cur, nxt, true, onto_hero) and not (boats.has(nxt) and can_board(grid, cur, nxt)):
+			if not grid.can_enter(cur, nxt, true, onto_hero) and not (boats.has(nxt) and grid.can_board(cur, nxt)):
 				continue
-			if ORIG_DELTAS[d].y > 0 and no_entry_from_above.has(nxt):
+			if DIR_DELTAS[d].y > 0 and no_entry_from_above.has(nxt):
 				continue
 			var nflat := nxt.y * w + nxt.x
 			# 0x87195: pruning in a zone. Its guard lookup (0x8722c) writes the
@@ -386,7 +388,7 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 			night[st_i] = Vector2i(rec_night[f] % w, rec_night[f] / w)
 		var d := rec_dir[f]
 		if f != start and d >= 0:
-			var pd: Vector2i = ORIG_DELTAS[d]
+			var pd: Vector2i = DIR_DELTAS[d]
 			var pf := (f / w - pd.y) * w + (f % w - pd.x)
 			parent_dict[st_i] = (n if rec_flags[pf] & 4 else 0) + pf
 	var start_state := start
@@ -394,9 +396,12 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 			"tiles": n, "guard": guard, "night": night}
 
 ## A hero at sea (heroes.exe 0x87a98 with the at-sea flag): the route crosses
-## water, never into a boat's cell, and ends on any land cell it may land on
-## or on an object in the water. Same shape as build_guarded_field, with no
-## guards passed.
+## open water, never into a boat's or a Shipwreck's cell, and ends on any land
+## cell it may land on or on an object in the water. A standing sprite closes
+## a water cell from above, and leaving it upwards, as on land; a ship cuts a
+## land corner freely, and no monster guards a landing. Same shape as
+## build_guarded_field, with no guards passed. `move_left` prices today's
+## last diagonal.
 ## `heroes` holds the tiles heroes occupy: a sailing one may be attacked, one
 ## ashore may not (heroes.exe 0x87a98 lands only on coast cells). A hero's
 ## boat also ends the route rather than being sailed through (0x86e46: the
@@ -406,7 +411,7 @@ static func build_guarded_field(grid: PassabilityGrid, from: Vector2i,
 static func build_sea_field(grid: PassabilityGrid, from: Vector2i,
 		hero_class: String = "", max_cost: int = -1, boats: Dictionary = {},
 		heroes: Dictionary = {},
-		seen: PackedByteArray = PackedByteArray()) -> Dictionary:
+		seen: PackedByteArray = PackedByteArray(), move_left: int = -1) -> Dictionary:
 	if not grid.is_in_boundsv(from):
 		return {}
 	var map := grid.map
@@ -432,28 +437,25 @@ static func build_sea_field(grid: PassabilityGrid, from: Vector2i,
 		frontier.pop()
 		var cur_cost := frontier.pop_cost
 		var flat := frontier.pop_node
-		if cur_cost != costs[flat]:
+		if cur_cost != costs[flat] and move_left < 0:
 			continue
 		@warning_ignore("integer_division")
 		var cur := Vector2i(flat % w, flat / w)
 		if cur != from and (map.is_land(cur) or grid.action_object_at(cur) != null \
 				or heroes.has(cur)):
 			continue
+		var diagonal := diagonal_price(4, 6, move_left - cur_cost)
 		for d in 8:
 			var delta: Vector2i = DIR_DELTAS[d]
 			var nxt: Vector2i = cur + delta
-			if not grid.is_in_boundsv(nxt):
+			if not grid.can_sail(cur, nxt) or grid.wrecks.has(nxt) or boats.has(nxt):
 				continue
-			if map.is_water(nxt):
-				if boats.has(nxt):
-					continue
-				if delta.x != 0 and delta.y != 0 and (not map.is_water(cur + Vector2i(delta.x, 0))
-						or not map.is_water(cur + Vector2i(0, delta.y))):
-					continue
-			elif not map.is_land(nxt) or not grid.can_enter(cur, nxt) \
-					or grid.terminal_at(nxt) != null or heroes.has(nxt):
+			# A route never leaves a whirlpool upwards, though a step may.
+			if delta.y < 0 and map.zone_sprites.has(cur):
 				continue
-			var next_cost := cur_cost + (6 if DIR_IS_DIAG[d] else 4)
+			if map.is_land(nxt) and (grid.action_object_at(nxt) != null or heroes.has(nxt)):
+				continue
+			var next_cost := cur_cost + (diagonal if (d & 1) == 1 else 4)
 			if max_cost >= 0 and next_cost > max_cost:
 				continue
 			var nflat := nxt.y * w + nxt.x
@@ -475,16 +477,6 @@ static func build_sea_field(grid: PassabilityGrid, from: Vector2i,
 			parent_dict[f] = parent[f]
 	return {"parent": parent_dict, "costs": costs_dict, "start": start, "width": w,
 			"tiles": n, "guard": {}}
-
-## Whether a land hero on `from` may step into the boat on `to`: the same
-## source-side mask TravelRules applies to boarding.
-static func can_board(grid: PassabilityGrid, from: Vector2i, to: Vector2i) -> bool:
-	var d := to - from
-	if maxi(absi(d.x), absi(d.y)) != 1 or not grid.is_in_boundsv(to):
-		return false
-	var move_dir := Direction.from_delta(d.x, d.y)
-	return not (grid._source_masked.has(from)
-			and (grid.entry_mask(from) & Direction.bit(move_dir)) == 0)
 
 ## The guarded field's route to `to`: {"path", "guard"}, guard null on the
 ## direct route. `layer` 0 asks for the direct route only, 1 for the route
@@ -531,99 +523,25 @@ static func path_from_field(field: Dictionary, to: Vector2i) -> Array:
 static func find_for(grid: PassabilityGrid, from: Vector2i, to: Vector2i,
 		map: MapData, state: GameState, mode: StringName,
 		hero_class: String = "", current_move_points: int = -1,
-		max_move_points: int = -1,
 		seen: PackedByteArray = PackedByteArray()) -> Array:
-	if mode == &"land" and map.is_land(to) and state.boat_at(to) == null:
-		# A hero's cell ends a route (meet or attack); it is never crossed.
-		return find(grid, from, to, map, hero_class,
-				current_move_points, max_move_points, seen, state.hero_tiles())
-	if not _valid_endpoints(grid, from, to, false):
+	if not grid.is_in_boundsv(from) or not grid.is_in_boundsv(to):
 		return []
 	if from == to:
 		return [from]
-	var w := map.width
-	var n := map.width * map.height
-	var start := from.y * w + from.x
-	var costs := PackedInt32Array()
-	costs.resize(n)
-	costs.fill(INF_COST)
-	costs[start] = 0
-
-	var remaining := PackedInt32Array()
-	remaining.resize(n)
-	remaining.fill(-1)
-	remaining[start] = current_move_points
-
-	var parent := PackedInt32Array()
-	parent.resize(n)
-	parent.fill(-1)
-
-	var frontier := Heap.new()
-	var sequence := 0
-	var target := to.y * w + to.x
-	frontier.push(0, sequence, start)
-	while not frontier.is_empty():
-		frontier.pop()
-		var flat := frontier.pop_node
-		if frontier.pop_cost != costs[flat]:
-			continue
-		if flat == target:
-			break
-		@warning_ignore("integer_division")
-		var cur := Vector2i(flat % w, flat / w)
-		if cur != from and grid.terminal_at(cur) != null:
-			continue
-		for d in 8:
-			var nxt: Vector2i = cur + DIR_DELTAS[d]
-			var kind := TravelRules.step_kind(map, grid, state, mode, cur, nxt)
-			if kind == TravelRules.INVALID:
-				continue
-			if seen.size() == n and seen[nxt.y * w + nxt.x] == 0:
-				continue
-			if kind == TravelRules.ENGAGE and nxt != to:
-				continue
-			if not TravelRules.is_walk(kind) and nxt != to:
-				continue
-			if nxt != to and grid.terminal_at(nxt) != null:
-				continue
-			# A hero's cell ends a route (meet or attack); it is never crossed.
-			if nxt != to and state != null and map.is_land(nxt) and state.hero_at(nxt) != null:
-				continue
-			var raw_cost := TravelRules.step_cost(kind, cur, nxt, map, hero_class)
-			var straight_cost := raw_cost
-			if TravelRules.is_walk(kind):
-				straight_cost = Hero.step_cost(cur, cur + Vector2i.RIGHT, map,
-						map.is_water(cur), hero_class)
-			var edge_cost := planned_step_cost(raw_cost, straight_cost,
-					remaining[flat], max_move_points)
-			var next_cost := costs[flat] + edge_cost
-			var nflat := nxt.y * w + nxt.x
-			if next_cost >= costs[nflat]:
-				continue
-			costs[nflat] = next_cost
-			remaining[nflat] = remaining_after_step(remaining[flat],
-					max_move_points, edge_cost)
-			parent[nflat] = flat
-			sequence += 1
-			frontier.push(next_cost, sequence, nflat)
-	return _path_to(parent, costs, start, target, w)
-
-## Cost used while planning across days. If the hero can afford a straight
-## departure from this terrain but not the requested diagonal, the original
-## consumes the remainder of the current day and allows that final step.
-static func planned_step_cost(raw_cost: int, straight_cost: int,
-		remaining: int, max_move_points: int) -> int:
-	if max_move_points > 0 and remaining >= straight_cost and remaining < raw_cost:
-		return remaining
-	return raw_cost
-
-static func remaining_after_step(remaining: int, max_move_points: int,
-		charged_cost: int) -> int:
-	if remaining < 0 or max_move_points <= 0:
-		return -1
-	if remaining < charged_cost:
-		return maxi(0, max_move_points - charged_cost)
-	return remaining - charged_cost
+	# A hero's cell ends a route (meet or attack); it is never crossed.
+	var heroes := state.hero_tiles()
+	heroes.erase(from)
+	if mode == &"sea":
+		var boats := {}
+		for boat: BoatState in state.boats:
+			boats[boat.tile] = true
+		return path_from_field(build_sea_field(grid, from, hero_class, -1, boats,
+				heroes, seen, current_move_points), to)
+	var sailor := state.hero_at(to)
+	if state.boat_at(to) == null and (sailor == null or sailor.travel_mode != &"sea"):
+		return find(grid, from, to, map, hero_class, current_move_points, seen, heroes)
+	return path_from_field(build_land_field(grid, from, hero_class,
+			current_move_points, null, -1, {to: true}, to, heroes, false, seen), to)
 
 ## Whether this step belongs to today's green prefix. `straight_cost` is the
 ## source terrain's cardinal cost, even when `raw_cost` is diagonal.
@@ -638,11 +556,9 @@ static func current_day_step_cost(raw_cost: int, straight_cost: int,
 			else raw_cost
 
 static func _valid_endpoints(grid: PassabilityGrid, from: Vector2i,
-		to: Vector2i, require_land_mask: bool = true) -> bool:
-	if not grid.is_in_boundsv(from) or not grid.is_in_boundsv(to):
-		return false
-	return not require_land_mask or (grid.entry_mask(to) != 0
-			and not grid.is_point_solid(to))
+		to: Vector2i) -> bool:
+	return grid.is_in_boundsv(from) and grid.is_in_boundsv(to) \
+			and not grid.is_point_solid(to)
 
 static func _path_to(parent, costs, start: int,
 		target: int, w: int) -> Array:

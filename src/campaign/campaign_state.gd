@@ -33,8 +33,8 @@ func advance(completed_on_day: int) -> bool:
 	return true
 
 ## A fresh roll each time a mission is reached, so a new campaign does not
-## replay the last one's artifacts and monsters. Restart reuses the stored
-## seed, which keeps a restarted mission identical.
+## replay the last one's artifacts and monsters. It is stored so a win save
+## loads the same map every time; Restart and a replay roll it again.
 func _seed_for_current() -> int:
 	return randi()
 

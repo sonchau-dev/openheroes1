@@ -8,6 +8,9 @@ var description: String = ""
 var map_difficulty: int = 0
 var size: int = 0
 var supported_human_counts: Array[int] = []
+## How a native map seats its players: "random" draws the start castles, "authored"
+## follows the owners its author set, "" (a hand-made map) follows the seat colours.
+var native_seats: String = ""
 var width: int = 0
 var height: int = 0
 var tile_size: int = 32
@@ -49,7 +52,9 @@ var passability_masks: Dictionary = {}  # Vector2i -> int (1..Direction.MASK_ALL
 ## layer-1 sprite. False for hand-authored maps, which keep the two-way rule.
 var native_zones := false
 var zone_sprites: Dictionary = {}  # Vector2i -> true
-var object_cells: Dictionary = {}  # Vector2i -> true; native cells whose B8 is not 0 at map start
+## Native cells whose object class (B8) is not 0 at map start -> Vector2i(its
+## class, the class left when the object is taken, 0 for none).
+var object_cells: Dictionary = {}
 ## Native object cells with a second class (cell B7): what taking the object
 ## leaves of the cell (heroes.exe 0xb46d8). true = blocked, false = entered and
 ## left from the sides and below.

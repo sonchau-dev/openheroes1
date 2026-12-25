@@ -6,7 +6,7 @@ extends RefCounted
 ##
 ##   1. terrain characters and per-tile overrides, straight off B0 and B6
 ##   2. interactive objects, found by flood-filling equal B8 values over 128
-##   3. players, from the trailer's castle table
+##   3. players, from the start castles, the authored owners and placed heroes
 ##   4. scenery, from every sprite on a cell no object claimed
 ##
 ## Everything here works in the binary's own cell coordinates. The axes are
@@ -39,9 +39,12 @@ func run(data: PackedByteArray) -> Dictionary:
 	# started, not the one the file stores it on.
 	NativePassability.apply_start(m)
 
+	var placed := _take_heroes(m)
+
 	var built := _terrain(m)
-	var found := _objects(m)
-	var players := _players(found["towns"])
+	var found := _objects(m, placed)
+	var seats := _seats(found["towns"], placed)
+	var players: Array = seats["players"]
 	var decor := _decor(m, found["consumed"])
 	var ambient := _ambient_sounds(m)
 
@@ -60,6 +63,8 @@ func run(data: PackedByteArray) -> Dictionary:
 		"objects": found["objects"],
 		"decor": decor,
 	}
+	if seats["native"] != "":
+		map_dict["native_seats"] = seats["native"]
 	if not ambient.is_empty():
 		map_dict["ambient_sounds"] = ambient
 
@@ -118,7 +123,7 @@ func _terrain(m: HMap) -> Dictionary:
 ## one cluster. Only the handful of types in MULTI_TILE_TYPES keep the cluster;
 ## everything else splits back into one object per cell, because the flood fill
 ## will otherwise weld nineteen adjacent resource piles into a single object.
-func _objects(m: HMap) -> Dictionary:
+func _objects(m: HMap, placed: Dictionary) -> Dictionary:
 	var seen := {}
 	var objects: Array = []
 	var towns: Array = []
@@ -129,6 +134,11 @@ func _objects(m: HMap) -> Dictionary:
 		for x in Tables.W:
 			var key := y * Tables.W + x
 			var value: int = m.cell(x, y)[8]
+			if placed.has(Vector2i(x, y)):
+				# Object ids are list positions and older saves use them, so the
+				# marker keeps its place in the list as a stack already gone.
+				objects.append({"type": "stack", "tile": [x, y], "consumed": true})
+				continue
 			if value < 128 or seen.has(key):
 				continue
 			var cluster := _flood(m, x, y, value, seen)
@@ -303,6 +313,10 @@ func _apply_params(m: HMap, obj: Dictionary, towns: Array, type: String,
 			var has_castle := bool(trailer & 0x80) if trailer >= 0 else value != 192
 			obj["params"] = {"name": "", "has_castle": has_castle}
 			obj["native_start"] = bool(trailer & 0x80) if trailer >= 0 else false
+			var slot := m.town_slot(base.y, base.x)
+			if slot >= 0:
+				obj["slot"] = slot
+			_apply_town_record(m.extra(m.cell(base.x, base.y)[9]), obj)
 			# object_layer.gd composites a castle from the resolved faction's
 			# town32 block, because the map stores only eight of its twelve
 			# tiles and a random castle stores the purple placeholder plates.
@@ -359,24 +373,115 @@ func _apply_params(m: HMap, obj: Dictionary, towns: Array, type: String,
 				obj["artifact_id"] = String(Tables.NATIVE_ARTIFACTS[int(sprite[1])])
 
 
-## The trailer's castle array says who owns which castle. Player i in trailer
-## order owns castle i, and the first is the human. A town the array does not
-## name stays neutral.
-static func _players(towns: Array) -> Array:
-	var players: Array = []
+## What the map's author set for a town (heroes.exe 0x7aa2d..0x7aade): i8
+## customised, i8 owner (-1 nobody, -2 not said), u16 buildings, i8 guild level
+## counted from 0, five i8 creatures, five i16 counts. An uncustomised record
+## says nothing.
+static func _apply_town_record(record: PackedByteArray, obj: Dictionary) -> void:
+	if record.size() != Tables.TOWN_RECORD or record[0] == 0:
+		return
+	var bits := record.decode_u16(2)
+	var buildings: Array = []
+	for bit: int in Tables.TOWN_BUILDING_BIT:
+		if bits & (1 << bit):
+			buildings.append(Tables.TOWN_BUILDING_BIT[bit])
+	var dwellings: Array = []
+	for tier in range(1, 7):
+		if bits & (1 << (6 + tier)):
+			dwellings.append(tier)
+	obj["custom"] = {"buildings": buildings, "dwellings": dwellings,
+		"guild": record[4] + 1 if bits & 1 else 0}
+	var army := _army_rows(record, 5)
+	if not army.is_empty():
+		obj["army"] = army
+	if record.decode_s8(1) != -2:
+		obj["_record_owner"] = record.decode_s8(1)
+
+
+## Five i8 creatures and five i16 counts, as [unit, count] rows.
+static func _army_rows(record: PackedByteArray, at: int) -> Array:
+	var rows: Array = []
+	for i in 5:
+		var count := record.decode_s16(at + 5 + i * 2)
+		if count > 0:
+			rows.append([String(Tables.MONS32_CREATURE[record.decode_s8(at + i)]), count])
+	return rows
+
+
+## The heroes the author placed, by cell. The game takes the marker off its cell
+## when it creates the hero, so the cell is open ground afterwards; a hero placed
+## below a town's gate stands in the town (heroes.exe 0x7bfa8..0x7c0a5). The
+## record's four artifact bytes (17 to 20) are -1 in every retail map.
+func _take_heroes(m: HMap) -> Dictionary:
+	var placed := {}
+	for x in Tables.W:
+		for y in Tables.H:
+			var cell := m.cell(x, y)
+			if cell[8] != Tables.HERO_CLASS:
+				continue
+			var record := m.extra(cell[9])
+			if record.size() != Tables.HERO_RECORD:
+				continue
+			var at := [x, y]
+			# Cell coordinates are still transposed: the cell above is x - 1.
+			if x > 0 and m.cell(x - 1, y)[8] in [168, 192, 193]:
+				at = [x - 1, y]
+			var slots: Array = _army_rows(record, 1).map(func(row: Array) -> Dictionary:
+				return {"unit": row[0], "count": row[1]})
+			placed[Vector2i(x, y)] = {"owner": record.decode_s8(0), "tile": at,
+				"preset": {"hero_id": record[16], "experience": record.decode_s32(21),
+					"army": {"slots": slots}}}
+			for i in [1, 3, 8, 9]:
+				cell[i] = 0
+			cell[2] = 0xFF
+			cell[4] = 0xFF
+			m.set_cell(x, y, cell)
+	return placed
+
+
+## Who starts where. Town slots 0 to 3 of the trailer are the start castles.
+##
+## "random": no town has an authored owner, and each player draws one of the four
+## when the run begins (heroes.exe 0x7b888). The owner a castle has here only
+## numbers the seats; the campaign seats players by castle type instead.
+## "authored": at least one does, so the records give every owner and a town they
+## leave out is neutral (0x7aa2d). A seat starts with the heroes placed for it,
+## or at its first castle.
+static func _seats(towns: Array, placed: Dictionary) -> Dictionary:
+	var authored := towns.any(func(t: Dictionary) -> bool: return t.has("_record_owner"))
+	var starts := {}
+	var first := {}
+	var next := 0
 	for town: Dictionary in towns:
-		var native_start := bool(town.get("native_start", false))
+		var castle: bool = town["native_start"]
 		town.erase("native_start")
-		if not native_start:
-			continue
-		var side := players.size()
-		var tile: Array = town["tile"]
-		town["owner"] = side
-		players.append({"side": side, "human": side == 0,
-			"heroes": [[int(tile[0]), int(tile[1])]], "color": side})
+		if authored:
+			town["owner"] = int(town.get("_record_owner", -1))
+			town.erase("_record_owner")
+		elif castle:
+			town["owner"] = next
+			next += 1
+		var side := int(town["owner"])
+		var slot := int(town.get("slot", 99))
+		if side >= 0 and slot < int(first.get(side, 100)):
+			first[side] = slot
+			starts[side] = [(town["tile"] as Array).duplicate()]
+	var with_heroes := {}
+	for hero: Dictionary in placed.values():
+		var side := int(hero["owner"])
+		if not with_heroes.has(side):
+			with_heroes[side] = true
+			starts[side] = []
+		starts[side].append({"tile": hero["tile"], "preset": hero["preset"]})
+	var players: Array = []
+	var sides: Array = starts.keys()
+	sides.sort()
+	for side: int in sides:
+		players.append({"side": side, "human": side == 0, "heroes": starts[side], "color": side})
 	if players.is_empty():
 		players = [{"side": 0, "human": true, "heroes": [[36, 36]], "color": 0}]
-	return players
+	return {"players": players,
+		"native": "" if starts.is_empty() else ("authored" if authored else "random")}
 
 
 ## Scenery: every layer-1 and layer-2 sprite on a cell no object claimed.

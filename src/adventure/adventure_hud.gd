@@ -24,8 +24,7 @@ signal button_action(name: String)
 signal pan_requested(world_pos: Vector2)
 signal hero_selected(idx: int)
 signal town_selected
-signal inspect_button_requested(button_idx: int, screen_pos: Vector2)
-signal inspect_dismissed
+signal help_requested(text: String)   # a right-click on the panel (0x95990, 0x95d80)
 
 func setup(map: MapData, player: PlayerState, heroes_nodes_fn: Callable, hero: Hero, cam: MapCamera, cam_view: Vector2, enemy_tile: Vector2i, hero_name: String, army: ArmyData, crest_idx: int = 0, town_type: int = 0, has_town: bool = false, fog: FogLayer = null) -> void:
 	# panel background fills the right cutouts so map never bleeds through gaps
@@ -39,6 +38,7 @@ func setup(map: MapData, player: PlayerState, heroes_nodes_fn: Callable, hero: H
 	minimap = Minimap.new()
 	minimap.setup(map, hero, cam, MINIMAP_RECT, cam_view, enemy_tile, fog)
 	minimap.pan_requested.connect(func(w): pan_requested.emit(w))
+	minimap.inspect_requested.connect(func(): help_requested.emit(AdventureInspector.MINIMAP_HELP))
 	add_child(minimap)
 
 	button_bar = ButtonBar.new()
@@ -50,8 +50,7 @@ func setup(map: MapData, player: PlayerState, heroes_nodes_fn: Callable, hero: H
 	add_child(button_bar)
 	button_bar.setup(BUTTON_BAND)
 	button_bar.action.connect(func(n): button_action.emit(n))
-	button_bar.inspect_requested.connect(func(slot, pos): inspect_button_requested.emit(slot, pos))
-	button_bar.inspect_dismissed.connect(func(): inspect_dismissed.emit())
+	button_bar.inspect_requested.connect(func(slot): help_requested.emit(AdventureInspector.BUTTON_HELP[slot]))
 
 	hero_panel = HeroPanel.new()
 	hero_panel.position = Vector2.ZERO
@@ -59,6 +58,7 @@ func setup(map: MapData, player: PlayerState, heroes_nodes_fn: Callable, hero: H
 	hero_panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	add_child(hero_panel)
 	hero_panel.setup(HERO_BAND, hero, army, hero_name, crest_idx, player)
+	hero_panel.inspect_requested.connect(func(): help_requested.emit(AdventureInspector.STATUS_HELP))
 
 	turn_transition_panel = TurnTransitionPanel.new()
 	turn_transition_panel.position = Vector2.ZERO

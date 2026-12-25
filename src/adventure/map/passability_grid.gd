@@ -8,6 +8,10 @@ extends RefCounted
 
 var map: MapData
 var masks: PackedInt32Array = PackedInt32Array()
+## The same for a ship. `masks` is closed to a hero on foot on every water cell
+## but a Shipwreck's, which is searched from the shore.
+var sea_masks: PackedInt32Array = PackedInt32Array()
+var wrecks: Dictionary = {}   # Vector2i -> true, the Shipwrecks' cells
 var terrain_costs: PackedByteArray = PackedByteArray()
 
 var _action_objects: Dictionary = {}   # Vector2i interaction tile -> MapObject
@@ -36,14 +40,22 @@ func rebuild() -> void:
 	_source_masked.clear()
 	_dynamic_solid.clear()
 	no_entry_from_above.clear()
+	wrecks.clear()
 	invalidate_guard_zones()
 	for o: MapObject in map.objects:
 		for action: Vector2i in o.interaction_tiles():
 			_action_objects[action] = o
+			if o.type == "shipwreck":
+				wrecks[action] = true
 			if map.native_zones and o.type == "oasis":
 				no_entry_from_above[action] = true
 		if o is NeutralStack:
 			_neutral_stacks.append(o as NeutralStack)
+	var blocked := {}
+	for collision: Dictionary in map.collision:
+		var ca: Array = collision.get("tile", [])
+		if ca.size() == 2:
+			blocked[Vector2i(int(ca[0]), int(ca[1]))] = true
 	masks.resize(map.width * map.height)
 	terrain_costs.resize(map.width * map.height)
 	# Pass 1: terrain/footprint blocks, then per-object entry masks. An action
@@ -52,7 +64,10 @@ func rebuild() -> void:
 	for y in map.height:
 		for x in map.width:
 			var flat := y * map.width + x
-			masks[flat] = Direction.MASK_ALL if map.is_passable(x, y) else 0
+			# No water cell is `passable`, so a blocked one is told by its collision.
+			var open := map.is_passable(x, y) \
+					or (map.is_water(Vector2i(x, y)) and not blocked.has(Vector2i(x, y)))
+			masks[flat] = Direction.MASK_ALL if open else 0
 			var t := map.terrain_at(Vector2i(x, y))
 			match t:
 				"snow", "swamp":
@@ -84,6 +99,11 @@ func rebuild() -> void:
 				masks[action.y * map.width + action.x] = m
 				if m != Direction.MASK_ALL:
 					_source_masked[action] = true
+	sea_masks = masks.duplicate()
+	for y in map.height:
+		for x in map.width:
+			if not map.is_passable(x, y) and map.is_water(Vector2i(x, y)) and not wrecks.has(Vector2i(x, y)):
+				masks[y * map.width + x] = 0
 	# Pass 2: tall rule — a tall sprite on (x,y) kills
 	# the diagonal entries that would cut over its top corners.
 	for collision: Dictionary in map.collision:
@@ -186,16 +206,47 @@ func can_enter(from: Vector2i, to: Vector2i, check_source: bool = true, onto_her
 		return false
 	var move_dir := Direction.from_delta(d.x, d.y)
 	var entry_dir := Direction.reflect(move_dir)
-	if check_source and (_source_masked.has(from) or _left_mask(from) > 0) \
+	if check_source and not _can_leave(from, move_dir, d.y < 0):
+		return false
+	return entry_mask(to) & Direction.bit(entry_dir) != 0
+
+func _can_leave(from: Vector2i, move_dir: int, up: bool) -> bool:
+	if (_source_masked.has(from) or _left_mask(from) > 0) \
 			and entry_mask(from) & Direction.bit(move_dir) == 0:
 		return false
 	# heroes.exe 0x87a98: no step leaves a cell holding a standing sprite to
 	# the N, NE or NW, walk-on objects included, until a pickup takes it.
-	if check_source and d.y < 0 and map.native_zones and map.zone_sprites.has(from):
+	if up and map.native_zones and map.zone_sprites.has(from):
 		var gone: MapObject = _action_objects.get(from)
-		if not (gone != null and gone.consumed):
-			return false
-	return entry_mask(to) & Direction.bit(entry_dir) != 0
+		return gone != null and gone.consumed
+	return true
+
+## Whether a land hero on `from` may step into the boat on `to`.
+func can_board(from: Vector2i, to: Vector2i) -> bool:
+	var d := to - from
+	if maxi(absi(d.x), absi(d.y)) != 1 or not is_in_boundsv(to):
+		return false
+	var move_dir := Direction.from_delta(d.x, d.y)
+	var entry := sea_masks[to.y * map.width + to.x]
+	return _can_leave(from, move_dir, d.y < 0) \
+			and (entry == 0 or entry & Direction.bit(Direction.reflect(move_dir)) != 0)
+
+## One adjacent step of a ship from water to water or onto the shore, by the
+## step check (heroes.exe 0xa8c21): no land-corner rule, but blocked water is
+## refused, and a cell with a standing sprite is entered and left from the
+## sides and below only.
+func can_sail(from: Vector2i, to: Vector2i) -> bool:
+	var d := to - from
+	if not is_in_boundsv(from) or not is_in_boundsv(to) or maxi(absi(d.x), absi(d.y)) != 1:
+		return false
+	var move_dir := Direction.from_delta(d.x, d.y)
+	var out := sea_masks[from.y * map.width + from.x]
+	if out != 0 and out & Direction.bit(move_dir) == 0:   # 0: an old save's ship leaves blocked water
+		return false
+	var entry := Direction.bit(Direction.reflect(move_dir))
+	if map.is_water(to):
+		return sea_masks[to.y * map.width + to.x] & entry != 0
+	return not _dynamic_solid.has(to) and entry_mask(to) & entry != 0
 
 ## The live object whose interaction tile is t. Consumed objects disappear from
 ## pathing immediately (read live; no rebuild/unblock call is required).
@@ -249,7 +300,10 @@ func _rebuild_guard_zones() -> void:
 		for dy in range(-1, 2):
 			for dx in range(-1, 2):
 				var t := stack.action_tile + Vector2i(dx, dy)
-				if (dx == 0 and dy == 0) or _cached_guard_zones.has(t) or not is_in_boundsv(t):
+				# Of two guards the one further west, then north, attacks (0x84138).
+				var other: NeutralStack = _cached_guard_zones.get(t)
+				if (dx == 0 and dy == 0) or not is_in_boundsv(t) \
+						or (other != null and other.action_tile < stack.action_tile):
 					continue
 				if _guards(stack.action_tile, t):
 					_cached_guard_zones[t] = stack

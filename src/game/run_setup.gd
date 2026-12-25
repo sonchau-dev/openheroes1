@@ -56,10 +56,11 @@ func ensure_ai_players(map: MapData) -> void:
 		var default_team := (1 if (g.setup.king_of_the_hill and is_ai) else side)
 		player.team = int(pspec.get("team", default_team))
 		player.ai_level = int(pspec.get("ai_level", 2 if is_ai else 0))
+		player.day_income = AIBuyer.FIRST_INCOME.duplicate()
 		starting.erase("gold")
 		player.resources = starting
 		_initialize_owned_towns(player, map, is_ai)
-		var owned_town := map.town_of_side(side)
+		var owned_town := first_town(map, side)
 		if owned_town != null:
 			player.crest_idx = color * 4 + owned_town.town_type
 		var starts: Array = pspec.get("heroes", [pspec.get("hero_start", Vector2i.ZERO)])
@@ -67,27 +68,28 @@ func ensure_ai_players(map: MapData) -> void:
 		for i in starts.size():
 			var start = starts[i]
 			var hero_faction: int = owned_town.town_type if owned_town != null else g.campaign.ruler if g.campaign != null else 0
-			var h: HeroModel = g.state.hero_pool.take_hero_for_faction(hero_faction, g.rng) if g.state.hero_pool != null else HeroFactory.create_for_faction(hero_faction, g.rng, player.heroes)
-			if i < presets.size():
-				h = apply_hero_preset(h, presets[i])
+			var h: HeroModel = null
+			if i < presets.size() and (presets[i] as Dictionary).has("hero_id"):
+				h = _placed_hero(presets[i])
+			else:
+				h = g.state.hero_pool.take_hero_for_faction(hero_faction, g.rng) if g.state.hero_pool != null else HeroFactory.create_for_faction(hero_faction, g.rng, player.heroes)
+				if i < presets.size():
+					h = apply_hero_preset(h, presets[i])
 			h.crest_idx = player.crest_idx
 			h.tile = Vector2i(start)
 			player.add_hero(h)
-		# KB ai.md §24.3: the AI always builds Mage Guild 1 in week one —
-		# model that as built-from-start so its hero can cast in battle.
-		if is_ai and player.town != null and player.town.mage_guild_level < 1:
-			player.town.mage_guild_level = 1
 	_roll_guilds()
 	if g.state.hero_pool != null:
 		var sides: Array = []
+		# A campaign's left tavern hero has the class of the lord whose colour
+		# the kingdom wears (heroes.exe 0x7bb7d, data 0x20814).
+		var left_classes := {}
 		for p: PlayerState in g.state.players:
 			if p.alive:
 				sides.append(p.side)
-		g.state.hero_pool.fill_taverns(sides, g.rng)
-	# Re-teaching on every map load refreshes AI charges
-	for p: PlayerState in g.state.players:
-		if p.is_ai and p.hero_model != null and p.town != null:
-			p.town.teach_visiting_hero(p.hero_model)
+				if g.game_mode == &"campaign":
+					left_classes[p.side] = CampaignCatalog.LEADER_COLORS.find(p.crest_idx / 4)
+		g.state.hero_pool.fill_taverns(sides, g.rng, left_classes)
 
 ## Roll every not-yet-rolled town's mage guild spell pool.
 func _roll_guilds() -> void:
@@ -118,11 +120,21 @@ func new_campaign(ruler: int) -> String:
 	g.campaign_objective_event = &""
 	return _begin_campaign_mission()
 
+## Build the mission the campaign points at from its stored seed: the next
+## mission after a win, and the load of a win save, which must give the same map.
 func restart_campaign_mission() -> String:
 	var g := game
 	if g.campaign == null or g.campaign.completed:
 		return "No campaign mission is active"
 	return _begin_campaign_mission()
+
+## The Restart button and the replay after a loss. The original rebuilds the
+## map with fresh rolls (heroes.exe 0x79e42 and 0xce04f, homm1-native-data.md 6.4).
+func replay_campaign_mission() -> String:
+	var g := game
+	if g.campaign != null:
+		g.campaign.mission_seed = randi()
+	return restart_campaign_mission()
 
 func _begin_campaign_mission() -> String:
 	var g := game
@@ -147,20 +159,24 @@ func _begin_new_game(settings: NewGameSettings = null, campaign_run: bool = fals
 		return "Unable to load scenario: %s" % requested.map_path
 	g.setup = requested
 	g.selected_map_path = g.setup.map_path
-	var configure_error := configure_map_for_run(map)
-	if configure_error != "":
-		return configure_error
 	if campaign_run:
 		g.rng.seed = g.campaign.mission_seed
 	elif requested.fixed_seed != 0:
 		g.rng.seed = requested.fixed_seed
 	else:
 		g.rng.randomize()
+	_roll_seats(map)
+	var configure_error := configure_map_for_run(map)
+	if configure_error != "":
+		return configure_error
 	g.map_object_state = {}
 	_resolve_random_objects(map)
 	g.state = GameState.new()
 	g.state.king_of_the_hill = g.setup.king_of_the_hill
-	var starting: Dictionary = g.setup.starting_resources()
+	# Every kingdom of a campaign mission starts with the Easy treasury
+	# (heroes.exe data 0x20542).
+	var starting: Dictionary = NewGameSettings.starting_resources_for_difficulty(0) \
+			if campaign_run else g.setup.starting_resources()
 	g.state.setup(int(starting.gold), {}, -1, g.rng)
 	if campaign_run:
 		g.state.day = g.campaign.mission_start_day
@@ -173,19 +189,29 @@ func _begin_new_game(settings: NewGameSettings = null, campaign_run: bool = fals
 	g.state.human().resources = starting
 	var human_spec: Dictionary = map.players[0]
 	var human_color := int(human_spec.get("color", g.setup.player_color))
-	var human_town := map.town_of_side(0)
+	var human_town := first_town(map, 0)
 	var faction := human_town.town_type if human_town != null else 0
 	g.state.human().crest_idx = human_color * 4 + faction
 	g.state.human().town.town_type = faction
 	g.state.human().team = 0
 	_initialize_owned_towns(g.state.human(), map, false)
-	var starting_hero: HeroModel = g.state.hero_pool.take_hero_for_faction(faction, g.rng) if g.state != null and g.state.hero_pool != null else HeroFactory.create_for_faction(faction, g.rng)
 	var human_presets: Array = human_spec.get("hero_presets", [])
-	if not human_presets.is_empty():
-		starting_hero = apply_hero_preset(starting_hero, human_presets[0])
-	starting_hero.crest_idx = g.state.human().crest_idx
-	starting_hero.tile = map.hero_start
-	g.state.human().add_hero(starting_hero)
+	var human_starts: Array = human_spec.get("heroes", [])
+	var starting_hero: HeroModel = null
+	if not human_presets.is_empty() and (human_presets[0] as Dictionary).has("hero_id"):
+		for i in human_presets.size():
+			var placed := _placed_hero(human_presets[i])
+			placed.crest_idx = g.state.human().crest_idx
+			placed.tile = Vector2i(human_starts[i])
+			g.state.human().add_hero(placed)
+		starting_hero = g.state.human().active()
+	else:
+		starting_hero = g.state.hero_pool.take_hero_for_faction(faction, g.rng) if g.state != null and g.state.hero_pool != null else HeroFactory.create_for_faction(faction, g.rng)
+		if not human_presets.is_empty():
+			starting_hero = apply_hero_preset(starting_hero, human_presets[0])
+		starting_hero.crest_idx = g.state.human().crest_idx
+		starting_hero.tile = map.hero_start
+		g.state.human().add_hero(starting_hero)
 	_bury_ultimate(map)
 	g.player_army = starting_hero.army
 	g.enemy_army = null
@@ -211,6 +237,27 @@ static func apply_hero_preset(hero: HeroModel, preset: Dictionary) -> HeroModel:
 	d.merge(preset, true)
 	return HeroModel.from_dict(d)
 
+## The named hero the map's author placed (heroes.exe 0x7bfed): his own army and
+## experience, with the levels that experience is worth.
+func _placed_hero(preset: Dictionary) -> HeroModel:
+	var g := game
+	var hero: HeroModel = g.state.hero_pool.take_hero(int(preset["hero_id"]), g.rng)
+	hero.army = ArmyData.from_dict(preset.get("army", {}))
+	hero.experience = int(preset.get("experience", 0))
+	hero.process_level_ups(g.rng)
+	hero.take_pending_level_up_events()
+	return hero
+
+## A kingdom's first town: the lowest slot of a native map's town table, where its
+## starting hero stands (heroes.exe 0x7ba07), else the first the map lists.
+static func first_town(map: MapData, side: int) -> TownObject:
+	var first: TownObject = null
+	for object: MapObject in map.objects:
+		if object is TownObject and object.owner == side \
+				and (first == null or (object as TownObject).slot < first.slot):
+			first = object
+	return first
+
 func _initialize_owned_towns(player: PlayerState, map: MapData, is_ai: bool) -> void:
 	var g := game
 	if player == null or g == null:
@@ -219,15 +266,20 @@ func _initialize_owned_towns(player: PlayerState, map: MapData, is_ai: bool) -> 
 	for object: MapObject in map.objects:
 		if object is TownObject and object.owner == player.side:
 			owned.append(object as TownObject)
+	var first := first_town(map, player.side)
+	if first != null:
+		owned.erase(first)
+		owned.push_front(first)
 	player.towns.clear()
 	for town_object: TownObject in owned:
-		var model := TownModel.new()
-		model.object_id = town_object.id
-		model.town_name = String(town_object.params.get("name", ""))
-		model.setup(0, {}, ArmyData.new(), town_object.town_type)
-		model.init_start_buildings(g.rng, is_ai)
-		if not bool(town_object.params.get("has_castle", true)):
-			model.has_castle = false
+		var model := town_object.start_model(g.rng,
+				TownModel.SECOND_DWELLING["computer" if is_ai else "human"], is_ai)
+		if town_object.garrison != null:
+			# The author's garrison (heroes.exe 0x7aa71).
+			model.army = town_object.garrison
+			town_object.garrison = null
+			town_object.params.erase("army")
+			record_object_state(town_object)
 		model.ship_launch_tile = town_object.action_tile + Vector2i(-1, 1)
 		model.sea_access = map.is_water(model.ship_launch_tile) if map != null else false
 		player.add_town(model)
@@ -264,8 +316,16 @@ func _resolve_random_objects(map: MapData) -> void:
 		return
 	for artifact_object: MapObject in ArtifactAllocator.resolve(map, g.rng):
 		record_object_state(artifact_object)
+	# A random plain town is set up twice (TownModel.SECOND_DWELLING).
+	var random_towns: Array = map.objects.filter(func(o: MapObject) -> bool:
+		return o is TownObject and o.town_type == 4 and not bool(o.params.get("has_castle", true)))
 	_resolve_random_towns(map)
-	_roll_neutral_garrisons(map)
+	if map.native_seats == "random" and g.game_mode != &"campaign":
+		# A start castle nobody drew loses its walls (heroes.exe 0x7c0ec..0x7c1dc).
+		for obj: MapObject in map.objects:
+			if obj is TownObject and obj.owner < 0 and _is_start_castle(obj):
+				obj.params["has_castle"] = false
+	_roll_neutral_towns(map, random_towns)
 	for obj: MapObject in map.objects:
 		if obj is NeutralStack:
 			var stack := obj as NeutralStack
@@ -281,7 +341,10 @@ func _resolve_random_objects(map: MapData) -> void:
 ## routine at 0x7968c). The roll happens when the map starts, because a
 ## "random" town only learns its faction then — rolling earlier garrisoned
 ## it with the wrong faction's creatures.
-func _roll_neutral_garrisons(map: MapData) -> void:
+##
+## An authored town keeps the author's buildings and garrison, and the four
+## stacks come on top (heroes.exe rolls them last).
+func _roll_neutral_towns(map: MapData, random_towns: Array) -> void:
 	var g := game
 	if g == null or map == null:
 		return
@@ -292,72 +355,35 @@ func _roll_neutral_garrisons(map: MapData) -> void:
 				continue
 			if town.town_type < 0 or town.town_type > 3:
 				continue
-			if town.neutral_built.is_empty():
-				town.neutral_built = TownModel.start_dwellings(
-						BuildingCatalog.faction_for_type(town.town_type), g.rng, true)
+			town.neutral_town = town.start_model(g.rng, TownModel.SECOND_DWELLING[
+					"random" if random_towns.has(town) else "fixed"])
 			if town.garrison == null or town.garrison.is_empty():
 				town.garrison = TownObject.roll_initial_neutral_garrison(town.town_type, g.rng)
 				town.params["army"] = town.garrison
+			elif not town.custom.is_empty():
+				for i in 4:
+					TownObject.replenish_neutral_garrison(town, g.rng)
 			record_object_state(town)
 
+## One of the four castles players start in: a native map's first four town slots,
+## or a town a hand-made map gives an owner.
+static func _is_start_castle(town: TownObject) -> bool:
+	return town.slot < 4 if town.slot >= 0 else town.authored_owner >= 0
+
+## Random start castles never share a class with each other, though they may match
+## a fixed castle: heroes.exe 0x82520 rerolls rand(0,3) until no other random
+## start castle holds the class (0x826b2, KB towns.md). Any other random town is
+## a plain roll, whoever owns it.
 func _resolve_random_towns(map: MapData) -> void:
 	var g := game
 	if map == null or g == null:
 		return
-	var player_towns_by_owner: Dictionary = {}
-	var neutral_random_towns: Array[TownObject] = []
-	# Start castles whose seat is not in play this run.
-	var unseated_random_castles: Array[TownObject] = []
-
-	for obj: MapObject in map.objects:
-		if obj is TownObject:
-			var town := obj as TownObject
-			if town.owner >= 0:
-				if not player_towns_by_owner.has(town.owner):
-					player_towns_by_owner[town.owner] = []
-				player_towns_by_owner[town.owner].append(town)
-			elif town.town_type == 4 and town.authored_owner >= 0:
-				unseated_random_castles.append(town)
-			elif town.town_type == 4:
-				neutral_random_towns.append(town)
-
-	var owners_needing_faction: Array[int] = []
-
-	var owners: Array = player_towns_by_owner.keys()
-	owners.sort()
-
-	for owner: int in owners:
-		var towns: Array = player_towns_by_owner[owner]
-		var fixed_faction: int = -1
-		for town: TownObject in towns:
-			if town.town_type >= 0 and town.town_type < 4:
-				fixed_faction = town.town_type
-				break
-		if fixed_faction >= 0:
-			for town: TownObject in towns:
-				if town.town_type == 4:
-					town.town_type = fixed_faction
-					record_object_state(town)
-		else:
-			owners_needing_faction.append(owner)
-
-	# Random start castles never share a class with each other, though they
-	# may match a fixed castle: heroes.exe 0x82520 rerolls rand(0,3) until no
-	# other random start castle holds the class (0x826b2, KB towns.md).
 	var taken: Array[int] = []
-	for owner: int in owners_needing_faction:
-		var chosen_faction := _roll_untaken_faction(taken)
-		for town: TownObject in player_towns_by_owner[owner]:
-			if town.town_type == 4:
-				town.town_type = chosen_faction
-				record_object_state(town)
-	for town: TownObject in unseated_random_castles:
-		town.town_type = _roll_untaken_faction(taken)
-		record_object_state(town)
-
-	for town: TownObject in neutral_random_towns:
-		town.town_type = g.rng.randi_range(0, 3)
-		record_object_state(town)
+	for obj: MapObject in map.objects:
+		if obj is TownObject and obj.town_type == 4:
+			var town := obj as TownObject
+			town.town_type = _roll_untaken_faction(taken) if _is_start_castle(town) \
+					else g.rng.randi_range(0, 3)
 	TownNames.assign(map.objects, g.rng)
 	for o: MapObject in map.objects:
 		if o is TownObject:
@@ -381,6 +407,8 @@ func configure_map_for_run(map: MapData) -> String:
 		return "Scenario map is unavailable"
 	if g != null and g.game_mode == &"campaign" and g.campaign != null:
 		return _configure_campaign_map(map)
+	if map.native_seats != "" and not g.setup.seat_colors.is_empty():
+		return _configure_native_seats(map)
 	var seats: Array = map.players.duplicate(true)
 	seats.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return int(a.get("color", 0)) < int(b.get("color", 0)))
@@ -434,6 +462,67 @@ func configure_map_for_run(map: MapData) -> String:
 		boat.owner = int(side_map.get(int(boat.get("owner", -1)), -1))
 	return ""
 
+## Colours and start castles of a native map, drawn once per run: the chosen
+## colour is the first player's and the others get a random free one
+## (RandomizePlayerCrests, heroes.exe 0x7a868); without authored owners each side
+## draws one of the four start castles (0x7b888).
+func _roll_seats(map: MapData) -> void:
+	var g := game
+	g.setup.seat_colors.clear()
+	g.setup.start_slots.clear()
+	if map.native_seats == "" or g.game_mode == &"campaign":
+		return
+	var count: int = mini(4, g.setup.human_player_count + g.setup.active_opponents())
+	var colors: Array = range(4)
+	colors.erase(g.setup.player_color)
+	var slots: Array = range(4)
+	g.setup.seat_colors.append(g.setup.player_color)
+	for i in count:
+		if i > 0:
+			g.setup.seat_colors.append(int(colors.pop_at(g.rng.randi_range(0, colors.size() - 1))))
+		if map.native_seats == "random":
+			g.setup.start_slots.append(int(slots.pop_at(g.rng.randi_range(0, slots.size() - 1))))
+
+## Seat a native map's players as the original does: side 0 is the first human,
+## then the other humans, then the computers. An authored owner beyond the last
+## player goes to the last player (heroes.exe 0x7a9f4).
+func _configure_native_seats(map: MapData) -> String:
+	var g := game
+	var count: int = g.setup.seat_colors.size()
+	for obj: MapObject in map.objects:
+		if obj is TownObject:
+			var town := obj as TownObject
+			town.owner = g.setup.start_slots.find(town.slot) if map.native_seats == "random" \
+					else mini(town.authored_owner, count - 1)
+	var levels: Array = g.setup.opponent_levels.filter(func(level: int) -> bool: return level > 0)
+	var humans: int = g.setup.human_player_count
+	var players: Array = []
+	for side in count:
+		var heroes: Array = []
+		var presets: Array = []
+		for seat: Dictionary in map.players:
+			if mini(int(seat.authored_side), count - 1) != side:
+				continue
+			for i in seat.hero_presets.size():
+				if (seat.hero_presets[i] as Dictionary).has("hero_id"):
+					heroes.append(seat.heroes[i])
+					presets.append(seat.hero_presets[i])
+		var home := first_town(map, side)
+		if heroes.is_empty() and home != null:
+			heroes = [home.tile]
+			presets = [{}]
+		if heroes.is_empty():
+			return "This scenario has no start for player %d" % (side + 1)
+		var human := side < humans
+		players.append({"side": side, "authored_side": side, "human": human,
+			"heroes": heroes, "hero_presets": presets, "hero_start": heroes[0],
+			"color": g.setup.seat_colors[side],
+			"ai_level": 0 if human else int(levels[side - humans]),
+			"team": humans if g.setup.king_of_the_hill and not human else side})
+	map.players = players
+	map.hero_start = Vector2i(players[0].hero_start)
+	return ""
+
 func _configure_campaign_map(map: MapData) -> String:
 	var g := game
 	var mission_id: int = g.campaign.mission_id()
@@ -442,13 +531,13 @@ func _configure_campaign_map(map: MapData) -> String:
 	for object: MapObject in map.objects:
 		if object is TownObject and object.owner >= 0:
 			start_town_by_owner[object.owner] = object
-	var human_owner := -1
-	for owner in start_town_by_owner:
-		var town_object: TownObject = start_town_by_owner[owner]
-		if (mission_id >= 5 and mission_id <= 8 and town_object.town_type == 4) \
-				or (not (mission_id >= 5 and mission_id <= 8) and town_object.town_type == leader):
-			human_owner = int(owner)
-			break
+	# The homeland missions name every owner: 0 is the ruler, 1 the enemy lord.
+	var human_owner := 0 if mission_id >= 5 and mission_id <= 8 else -1
+	if human_owner < 0:
+		for owner in start_town_by_owner:
+			if (start_town_by_owner[owner] as TownObject).town_type == leader:
+				human_owner = int(owner)
+				break
 	if human_owner < 0:
 		return "Campaign map has no starting castle for %s" % CampaignCatalog.LEADER_NAMES[leader]
 	var source_players := {}
@@ -458,32 +547,22 @@ func _configure_campaign_map(map: MapData) -> String:
 	human_spec.side = 0; human_spec.human = true; human_spec.color = CampaignCatalog.color_for(leader); human_spec.team = 0
 	var configured: Array = [human_spec]
 	var owner_to_side := {human_owner: 0}
-	if mission_id >= 5 and mission_id <= 8:
-		var enemy_heroes: Array = []
-		for owner in source_players:
-			if int(owner) == human_owner:
-				continue
-			owner_to_side[int(owner)] = 1
-			enemy_heroes.append_array(source_players[owner].get("heroes", []))
-		var enemy_spec := {"side": 1, "authored_side": 1, "human": false,
-			"heroes": enemy_heroes, "hero_start": enemy_heroes[0] if not enemy_heroes.is_empty() else Vector2i.ZERO,
-			"color": CampaignCatalog.color_for(g.campaign.mission().target_faction), "team": 1,
-			"ai_level": CampaignCatalog.ai_level(mission_id)}
-		configured.append(enemy_spec)
-	else:
-		for owner in source_players:
-			if int(owner) == human_owner:
-				continue
-			var spec: Dictionary = source_players[owner].duplicate(true)
-			var side := configured.size()
-			owner_to_side[int(owner)] = side
-			spec.side = side; spec.human = false; spec.ai_level = CampaignCatalog.ai_level(mission_id)
-			var start_town: TownObject = start_town_by_owner.get(owner)
-			spec.color = CampaignCatalog.color_for(start_town.town_type) if start_town != null and start_town.town_type < 4 else side
-			spec.team = 1 if mission_id == 9 else side
-			configured.append(spec)
+	for owner in source_players:
+		if int(owner) == human_owner:
+			continue
+		var spec: Dictionary = source_players[owner].duplicate(true)
+		var side := configured.size()
+		owner_to_side[int(owner)] = side
+		spec.side = side; spec.human = false; spec.ai_level = CampaignCatalog.ai_level(mission_id)
+		var start_town: TownObject = start_town_by_owner.get(owner)
+		spec.color = CampaignCatalog.color_for(start_town.town_type) if start_town != null and start_town.town_type < 4 else side
+		spec.team = 1 if mission_id == 9 else side
+		configured.append(spec)
 	map.players = configured
 	map.hero_start = Vector2i(human_spec.hero_start)
+	for object: MapObject in map.objects:
+		if object is DragonCity and mission_id == 9:
+			(object as DragonCity).attack_dragons = 20
 	for object: MapObject in map.objects:
 		if object is TownObject:
 			var town_object := object as TownObject
@@ -591,10 +670,8 @@ func campaign_objective_complete(map: MapData) -> bool:
 		&"dig_eye":
 			return g.campaign_objective_event == &"dig_eye"
 		&"capture_home":
-			var targets := {5: Vector2i(13, 10), 6: Vector2i(62, 20),
-				7: Vector2i(8, 8), 8: Vector2i(66, 69)}
 			for object: MapObject in map.objects:
-				if object is TownObject and object.tile == targets.get(g.campaign.mission_id(), Vector2i(-1, -1)):
+				if object is TownObject and object.tile == CampaignCatalog.goal_tile(g.campaign.mission_id()):
 					return object.owner == 0
 		&"capture_dragon_city":
 			for object: MapObject in map.objects:

@@ -711,7 +711,7 @@ func _game() -> Node:
 func _on_campaign_replay() -> void:
 	var g := _game()
 	if g != null:
-		var err: String = g.restart_campaign_mission()
+		var err: String = g.replay_campaign_mission()
 		if err == "":
 			g.to_map()
 			queue_free()

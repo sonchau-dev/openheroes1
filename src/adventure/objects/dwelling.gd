@@ -4,6 +4,9 @@ extends MapObject
 ## Adventure-map troop dwelling. Most dwellings give their stock away; paid
 ## dwellings (Wagons/Tents/Lamps) open the native recruit flow instead.
 
+## heroes.exe messages 0x18, 0x1b, 0x1e, 0x21 and 0x24.
+const RANKS_FULL := "You are unable to recruit at this time, your ranks are full."
+
 var unit: String = "peasant"
 var weekly: int = 0
 var weekly_min: int = 0
@@ -17,6 +20,8 @@ var offer_text: String = ""
 var empty_text: String = ""
 
 func weekly_grow(rng: RandomNumberGenerator = null) -> int:
+	if available >= 100:   # heroes.exe 0x7ff09
+		return 0
 	var growth := weekly
 	if weekly_max > 0:
 		var low := mini(weekly_min if weekly_min > 0 else weekly_max, weekly_max)

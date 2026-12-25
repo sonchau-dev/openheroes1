@@ -6,16 +6,10 @@ extends RefCounted
 ## board silhouette.
 
 const ART := "res://assets/art/"
-const SHIP_BG := ART + "boat_bkg.png"
 
-# A siege uses the mountain horizon rather than the field one: three DOS siege
-# captures on the cleared grass arena all show mtnwgrsf while a field battle
-# five tiles away on the same grass shows frstwgrs (2026-09-17). Sieges are
-# always fought on grass (see Battle._ground_terrain).
-## Battle terrain name -> [ground tile dir, field horizon, siege horizon]. The
-## ground and obstacle sets share the terrain's name (dirt uses the dgrass set,
-## as its obstacles do); siege strips exist only for grass, dirt and snow, so
-## the other terrains keep their one strip.
+## Battle terrain name -> [ground tile dir, horizon near trees, horizon near
+## mountains] (heroes.exe table 0x1e6ac). The ground and obstacle sets share the
+## terrain's name (dirt uses the dgrass set, as its obstacles do).
 const TERRAIN_ART := {
 	"grass": ["grass", "frstwgrs", "mtnwgrsf"],
 	"dirt": ["dgrass", "frstwdrt", "mtnwdrtf"],
@@ -23,7 +17,9 @@ const TERRAIN_ART := {
 	"swamp": ["swamp", "swamp", "swamp"],
 	"lava": ["lava", "lava", "lava"],
 	"desert": ["desert", "desert", "desert"],
+	"water": ["boat", "boat", "boat"],
 }
+const GRAVEYARD_HORIZON := "gravyard"
 const GROUND_OFFSET := Vector2(-39, -79)   # grass.xtl/spec.json, full tiles 4-10
 const FIELD_TOP := 102
 const FIELD_BOTTOM := 460
@@ -39,13 +35,33 @@ const GROUND_ROW_MAX := 5
 ## Plain tiles are deliberately weighted more heavily than decorated variants.
 const GROUND_VARIANTS := [4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 10]
 
-## Which horizon strip a battlefield gets.
-static func background_path(battlefield_kind: StringName, siege: bool,
-		terrain: String = "grass") -> String:
-	if battlefield_kind == &"ship":
-		return SHIP_BG
-	var art: Array = TERRAIN_ART.get(terrain.to_lower(), TERRAIN_ART["grass"])
-	return ART + "%s_bkg.png" % art[2 if siege else 1]
+static func horizon(terrain: String, forest := true) -> String:
+	return TERRAIN_ART.get(terrain.to_lower(), TERRAIN_ART["grass"])[1 if forest else 2]
+
+static func background_path(horizon_strip: String) -> String:
+	return ART + "%s_bkg.png" % horizon_strip
+
+## The ground and horizon of a fight over `cell`, a siege's included
+## (heroes.exe 0x8a15c). A Graveyard is dirt whatever it stands on.
+static func field_at(map: MapData, cell: Vector2i) -> Dictionary:
+	for obj: MapObject in map.objects:
+		if obj.type == "graveyard" and cell in obj.interaction_tiles():
+			return {"terrain": "dirt", "horizon": GRAVEYARD_HORIZON}
+	var terrain := map.terrain_at(cell)
+	return {"terrain": terrain, "horizon": horizon(terrain, more_trees_near(map, cell))}
+
+## Whether layer-1 trees outnumber mountains on the cell and up to two cells out
+## in the eight directions (heroes.exe 0x8a2e3). It counts the cell eight times.
+static func more_trees_near(map: MapData, cell: Vector2i) -> bool:
+	var lead := 0
+	for reach in 3:
+		for dir: Vector2i in Direction.DELTAS.values():
+			for part: Dictionary in map.parts_at(cell + dir * reach):
+				if String(part.get("phase", "")) == "top":
+					continue
+				var art := String(part.get("art", ""))
+				lead += int(art.begins_with("tree32/")) - int(art.begins_with("mtn32/"))
+	return lead > 0
 
 static func ground_dir(terrain: String) -> String:
 	var art: Array = TERRAIN_ART.get(terrain.to_lower(), TERRAIN_ART["grass"])

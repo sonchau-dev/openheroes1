@@ -14,6 +14,11 @@ var human_player_count: int = 1
 ## Remote play: the same two seats as hot seat, but the second human sits on
 ## another machine. Set by the network setup screen before new_game().
 var network: bool = false
+## Native maps only, rolled when a run begins and kept for its reloads: the
+## colour of each side, the chosen one first, and the start castle slot each side
+## drew (empty when the map's author set the owners).
+var seat_colors: Array[int] = []
+var start_slots: Array[int] = []
 ## Optional deterministic seed. When non-zero, new_game seeds Game.rng with this value.
 var fixed_seed: int = 0
 
@@ -116,6 +121,8 @@ func to_dict() -> Dictionary:
 		"human_player_count": human_player_count,
 		"network": network,
 		"fixed_seed": fixed_seed,
+		"seat_colors": seat_colors.duplicate(),
+		"start_slots": start_slots.duplicate(),
 	}
 
 static func from_dict(data: Dictionary) -> NewGameSettings:
@@ -137,4 +144,8 @@ static func from_dict(data: Dictionary) -> NewGameSettings:
 	settings.human_player_count = int(data.get("human_player_count", 1))
 	settings.network = bool(data.get("network", false))
 	settings.fixed_seed = int(data.get("fixed_seed", 0))
+	for color: Variant in data.get("seat_colors", []):
+		settings.seat_colors.append(int(color))
+	for slot: Variant in data.get("start_slots", []):
+		settings.start_slots.append(int(slot))
 	return settings.normalize()

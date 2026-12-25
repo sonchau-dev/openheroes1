@@ -36,208 +36,124 @@ static func short_quantity(count: int) -> String:
 	else:
 		return "Zounds!"
 
-## Inspects a map tile, taking into account Fog of War, objects, decor, and terrain.
-static func inspect_tile(map: MapData, fog: FogLayer, tile: Vector2i) -> Dictionary:
+## What heroes.exe calls each cell by its object class (the pointer table at
+## data 0x20cb8, read by the right-click at 0x9b6e0). "" is a class that shows
+## the ground's name instead (0 none, 31 coast, 50 shadow; 0x9b590), the
+## resource (29, 51) or "Artifact".
+const CELL_NAMES: Array[String] = ["", "Alchemist Lab", "Signpost", "Buoy", "Skeleton",
+	"Daemon Cave", "Treasure Chest", "Faerie Ring", "Campfire", "Fountain", "Gazebo",
+	"Ancient Lamp", "Graveyard", "Straw Hut", "House", "Cabin", "Log Cabin", "Log Cabin",
+	"Inn 1", "Inn 2", "Inn 3", "Inn 4", "Dragon City", "Lighthouse", "Waterwheel", "Mine",
+	"Army Camp", "Obelisk", "Oasis", "Resource", "Rosebush", "", "Sawmill", "Shrine", "Shrine",
+	"Shipwreck", "Statue", "Tree Stump", "Swan Pond", "Desert Tent", "Town", "Stone Liths",
+	"Wagon Camp", "Well", "Whirlpool", "Windmill", "Oak Tree", "Megalith", "Artifact",
+	"Nothing here", "", "", "Mountains", "Mountains", "Mountains", "Mountains", "Trees", "Trees",
+	"Trees", "Trees", "Trees"]
+const MINE_CLASS := 25
+
+## The class of each of our object types that is not named by what it holds.
+const TYPE_CLASS := {"sign": 2, "buoy": 3, "skeleton": 4, "demon_cave": 5, "chest": 6,
+	"faerie_ring": 7, "campfire": 8, "fountain": 9, "gazebo": 10, "ancient_lamp": 11,
+	"genie_lamp": 11, "graveyard": 12, "dragon_city": 22, "lighthouse": 23, "watermill": 24,
+	"obelisk": 27, "oasis": 28, "oracle": 33, "shrine": 34, "shipwreck": 35, "statue": 36,
+	"desert_tent": 39, "nomad_tent": 39, "town": 40, "stone_liths": 41, "wagon_camp": 42,
+	"whirlpool": 44, "windmill": 45, "artifact": 48}
+const DWELLING_CLASS := {"genie": 11, "goblin": 13, "peasant": 14, "archer": 15, "dwarf": 16,
+	"nomad": 39, "rogue": 42}
+
+## The name the original's right-click box shows for a map cell
+## (heroes.exe 0x9b304). `boats` are the free boats (BoatState).
+static func inspect_tile(map: MapData, fog: FogLayer, tile: Vector2i, boats: Array = []) -> String:
 	if map == null:
-		return {"title": "", "body": ""}
-
+		return ""
+	if tile.x < 0 or tile.y < 0 or tile.x >= map.width or tile.y >= map.height:
+		return "Border"
 	if fog != null and not fog.is_explored(tile):
-		return {"title": "Uncharted territory", "body": ""}
+		return "Uncharted territory"
+	for boat: BoatState in boats:
+		if boat.tile == tile:
+			return "Ship"
 
-	# 1. Check for interactive objects on or associated with this tile
-	var obj: MapObject = map.active_object_at_action(tile)
-	if obj == null:
-		for candidate: MapObject in map.objects:
-			if candidate.consumed:
-				continue
-			if candidate.tile == tile or candidate.action_tile == tile or tile in candidate.interaction_tiles():
-				obj = candidate
-				break
-			# Footprint check for multi-tile objects (Windmill: 2x2, Town/Castle: 4x3)
-			if candidate.type == "windmill":
-				if tile.x >= candidate.tile.x and tile.x <= candidate.tile.x + 1 \
-						and tile.y >= candidate.tile.y - 1 and tile.y <= candidate.tile.y:
-					obj = candidate
-					break
-			elif candidate is TownObject:
-				if tile.x >= candidate.tile.x - 2 and tile.x <= candidate.tile.x + 1 \
-						and tile.y >= candidate.tile.y - 2 and tile.y <= candidate.tile.y:
-					obj = candidate
-					break
+	var taken := false
+	for o: MapObject in map.objects:
+		if o.action_tile == tile or o.tile == tile or tile in o.interaction_tiles():
+			if not o.consumed:
+				return inspect_object(o)
+			taken = true
 
-	if obj != null:
-		return inspect_object(obj)
+	if map.object_cells.is_empty():
+		var found := _hand_authored_name(map, tile)
+		if found != "":
+			return found
+	else:
+		var classes: Vector2i = map.object_cells.get(tile, Vector2i.ZERO)
+		var kind := classes.y if taken else classes.x
+		if kind == MINE_CLASS:
+			return inspect_object(_nearest_mine(map, tile))
+		if kind < CELL_NAMES.size() and CELL_NAMES[kind] != "":
+			return CELL_NAMES[kind]
+	var ground := map.terrain_at(tile)   # names at data 0x20c80
+	return "Ocean" if ground == "water" else ground.capitalize()
 
-	# 2. Check for static decor in render_parts (Trees, Mountains)
-	for raw_part: Variant in map.render_parts:
-		if not (raw_part is Dictionary):
-			continue
-		var part: Dictionary = raw_part
-		var t_arr: Array = part.get("tile", [])
-		if t_arr.size() >= 2 and int(t_arr[0]) == tile.x and int(t_arr[1]) == tile.y:
-			var art := String(part.get("art", ""))
-			if art == "" and part.has("frames") and not (part["frames"] as Array).is_empty():
-				art = String(part["frames"][0])
-			if art.begins_with("tree32/") or art.contains("tree"):
-				return {"title": "Trees", "body": ""}
-			elif art.begins_with("mtn32/") or art.contains("mtn") or art.contains("mount"):
-				return {"title": "Mountains", "body": ""}
+## The mine a body cell belongs to. The original reads the cell's own mine
+## number, which most maps leave at 0, so every mine's body there names the
+## first mine's resource; we name the mine itself.
+static func _nearest_mine(map: MapData, tile: Vector2i) -> Mine:
+	var best: Mine = null
+	for o: MapObject in map.objects:
+		if o is Mine and (best == null
+				or tile.distance_squared_to(o.tile) < tile.distance_squared_to(best.tile)):
+			best = o
+	return best
 
-	# 3. Check terrain character
-	var ch := ""
-	if not map.terrain_chars.is_empty() and tile.y >= 0 and tile.y < map.terrain_chars.size():
-		var row: String = String(map.terrain_chars[tile.y])
-		if tile.x >= 0 and tile.x < row.length():
-			ch = row[tile.x]
+## A hand-authored map has no object classes: go by footprint and picture.
+static func _hand_authored_name(map: MapData, tile: Vector2i) -> String:
+	for o: MapObject in map.objects:
+		var off := tile - o.tile
+		if not o.consumed and off.y <= 0 and ((o.type == "windmill" and off.x in [0, 1] and off.y >= -1)
+				or (o is TownObject and off.x >= -2 and off.x <= 1 and off.y >= -2)):
+			return inspect_object(o)
+	for part: Dictionary in map.parts_at(tile):
+		var art := String(part.get("art", ""))
+		if art == "" and not (part.get("frames", []) as Array).is_empty():
+			art = String(part["frames"][0])
+		if art.begins_with("tree32/"):
+			return "Trees"
+		if art.begins_with("mtn32/"):
+			return "Mountains"
+	return ""
 
-	match ch:
-		"W":
-			return {"title": "Ocean", "body": ""}
-		"G":
-			return {"title": "Grass", "body": ""}
-		"S":
-			return {"title": "Snow", "body": ""}
-		"T":
-			return {"title": "Swamp", "body": ""}
-		"L":
-			return {"title": "Lava", "body": ""}
-		"D":
-			return {"title": "Desert", "body": ""}
-		"I":
-			return {"title": "Dirt", "body": ""}
-
-	# 4. Fall back to terrain table or "Nothing here" if unpassable
-	if ch != "":
-		var table := TerrainTable.load_table()
-		if table != null and table.has_char(ch):
-			if not table.is_passable(ch):
-				return {"title": "Nothing here", "body": ""}
-			return {"title": table.terrain_name(ch).capitalize(), "body": ""}
-
-	return {"title": "Nothing here", "body": ""}
-
-## Formats inspection info for a specific MapObject.
-static func inspect_object(obj: MapObject) -> Dictionary:
+static func inspect_object(obj: MapObject) -> String:
 	if obj == null or obj.consumed:
-		return {"title": "", "body": ""}
-
+		return ""
 	if obj is NeutralStack:
-		var stack := obj as NeutralStack
-		var count: int = stack.army.total() if stack.army != null else 1
-		var unit_name: String = "creatures"
-		if stack.army != null and not stack.army.slots.is_empty():
-			unit_name = String(stack.army.slots[0].unit)
-		var phrase: String = quantity_phrase(count)
-		var title: String = "%s %s" % [phrase, CreatureCatalog.plural(unit_name)]
-		return {"title": title, "body": ""}
-
+		var army := (obj as NeutralStack).army
+		if army == null or army.slots.is_empty():
+			return CELL_NAMES[26]
+		return "%s %s" % [quantity_phrase(army.total()), CreatureCatalog.plural(String(army.slots[0].unit))]
 	if obj is Mine:
-		var mine := obj as Mine
-		match mine.res:
-			"wood": return {"title": "Sawmill", "body": ""}
-			"mercury": return {"title": "Alchemist Lab", "body": ""}
-			"ore": return {"title": "Ore Mine", "body": ""}
-			"gold": return {"title": "Gold Mine", "body": ""}
-			"sulfur": return {"title": "Sulfur Mine", "body": ""}
-			"crystal": return {"title": "Crystal Mine", "body": ""}
-			"gems": return {"title": "Gems Mine", "body": ""}
-			_: return {"title": "%s Mine" % mine.res.capitalize(), "body": ""}
-
-	if obj is TownObject:
-		var town := obj as TownObject
-		var name_str: String = String(town.params.get("name", ""))
-		var kind_str: String = "Castle" if bool(town.params.get("has_castle", false)) else "Town"
-		var title_str: String = name_str if name_str != "" else kind_str
-		return {"title": title_str, "body": ""}
-
+		match (obj as Mine).res:
+			"wood": return "Sawmill"
+			"mercury": return "Alchemist Lab"
+			var res: return "%s Mine" % res.capitalize()
 	if obj is ResourcePile:
-		var res := obj as ResourcePile
-		return {"title": res.res.capitalize(), "body": ""}
+		return (obj as ResourcePile).res.capitalize()
+	if obj is Dwelling:
+		var dwelling := obj as Dwelling
+		if dwelling.title in CELL_NAMES:
+			return dwelling.title
+		return CELL_NAMES[int(DWELLING_CLASS.get(dwelling.unit, 0))]
+	return CELL_NAMES[int(TYPE_CLASS.get(obj.type, 0))]
 
-	match obj.type:
-		"treasure_chest", "chest":
-			return {"title": "Treasure Chest", "body": ""}
-		"artifact":
-			return {"title": "Artifact", "body": ""}
-		"obelisk":
-			return {"title": "Obelisk", "body": ""}
-		"windmill":
-			return {"title": "Windmill", "body": ""}
-		"watermill":
-			return {"title": "Watermill", "body": ""}
-		"faerie_ring":
-			return {"title": "Faerie Ring", "body": ""}
-		"fountain":
-			return {"title": "Fountain", "body": ""}
-		"statue":
-			return {"title": "Statue", "body": ""}
-		"gazebo":
-			return {"title": "Gazebo", "body": ""}
-		"shrine_first", "shrine_second", "shrine_third", "shrine":
-			return {"title": "Shrine of Magic", "body": ""}
-		"tree_of_knowledge":
-			return {"title": "Tree of Knowledge", "body": ""}
-		"dwelling":
-			var d := obj as Dwelling
-			var title := d.title if d != null and d.title != "" else ""
-			var unit_name := d.unit if d != null else String(obj.params.get("unit", obj.params.get("unit_type", "")))
-			if title == "":
-				# heroes.exe's object name table. Thatched Hut, Cottage and
-				# Archery Range in that table are town buildings, not the map
-				# dwellings they were being used for.
-				match unit_name:
-					"peasant": title = "House"
-					"goblin": title = "Straw Hut"
-					"archer": title = "Cabin"
-					"dwarf": title = "Log Cabin"
-					"nomad": title = "Desert Tent"
-					"rogue": title = "Wagon Camp"
-					"genie": title = "Ancient Lamp"
-					_: title = "Dwelling"
-			var body := ""
-			if unit_name != "":
-				body = "Recruits %s" % CreatureCatalog.plural(unit_name).capitalize()
-			return {"title": title, "body": body}
-		"thatched_hut":
-			return {"title": "Thatched Hut", "body": "Recruits Peasants"}
-		"cottage":
-			return {"title": "Cottage", "body": "Recruits Dwarves"}
-		"archery_range":
-			return {"title": "Archery Range", "body": "Recruits Archers"}
-		"blacksmith":
-			return {"title": "Blacksmith", "body": ""}
-		"campfire":
-			return {"title": "Campfire", "body": ""}
-		"daemon_cave", "demon_cave":
-			return {"title": "Demon Cave", "body": ""}
-		"rogue_camp", "wagon_camp":
-			return {"title": "Wagon Camp", "body": "Recruits Rogues"}
-		"nomad_tent", "desert_tent":
-			return {"title": "Desert Tent", "body": "Recruits Nomads"}
-		"genie_lamp", "ancient_lamp", "lamp":
-			return {"title": "Ancient Lamp", "body": "Recruits Genies"}
-		"graveyard":
-			return {"title": "Graveyard", "body": ""}
-		"shipwreck":
-			return {"title": "Shipwreck", "body": ""}
-		_:
-			var display_name: String = obj.type.replace("_", " ").capitalize()
-			return {"title": display_name, "body": ""}
-
-## Formats inspection info for HUD action buttons (0..5).
-static func button_hint(button_idx: int) -> Dictionary:
-	match button_idx:
-		0:
-			return {"title": "Next Hero (H)", "body": "Select next available hero"}
-		1:
-			return {"title": "Move Hero (M)", "body": "Walk along the planned route"}
-		2:
-			return {"title": "Town / Kingdom (T / K)", "body": "View town or kingdom overview"}
-		3:
-			return {"title": "End Turn (E)", "body": "Pass turn to other players"}
-		4:
-			return {"title": "Adventure Options / Cast Spell (C)", "body": "View puzzle, world map, cast spells, dig"}
-		5:
-			return {"title": "System Options (O)", "body": "Game settings, save, load, quit"}
-		_:
-			return {"title": "", "body": ""}
+## The held right-click windows of the six command buttons, the minimap and
+## the status panel (data 0x20fa0, 0x1af6 and 0x1b23).
+const BUTTON_HELP: Array[String] = [
+	"Next Hero\n\nSelect the next Hero.",
+	"Continue Movement\n\nContinue the Hero's movement along his current path.",
+	"Kingdom Summary\n\nView a summary of your kingdom.",
+	"End Turn\n\nEnd your turn and let the computer take its turn.",
+	"Adventure Options\n\nBring up the adventure options menu.",
+	"Game Options\n\nBring up the game options menu.",
+]
+const MINIMAP_HELP := "World Map (Left click to move viewing area)."
+const STATUS_HELP := "Status Window\n\nThis window provides information on the status of your hero or kingdom, and shows the date.  Left click here to cycle through these windows."

@@ -70,10 +70,9 @@ static func fight(ctx: AITileValue.Ctx, defender_army: ArmyData,
 		attacker.move_points = 0
 		if defender_hero != null:
 			defender_hero.grant_experience(res.xp, rng)
-	var game := AIController._game()
-	if game != null:
-		game.clear_hero_battle_modifiers(attacker)
-		game.clear_hero_battle_modifiers(defender_hero)
+	attacker.consume_battle_modifiers()
+	if defender_hero != null:
+		defender_hero.consume_battle_modifiers()
 	if res.attacker_loss > dead_at:
 		HeroModel.capture_artifacts(defender_hero, attacker, true)
 	elif res.defender_loss > dead_at:

@@ -89,10 +89,6 @@ var battle_kind: StringName:
 	get: return battle.battle_kind
 	set(v): battle.battle_kind = v
 
-var battlefield_kind: StringName:
-	get: return battle.battlefield_kind
-	set(v): battle.battlefield_kind = v
-
 var battle_terrain: String:
 	get: return battle.battle_terrain
 	set(v): battle.battle_terrain = v
@@ -260,6 +256,9 @@ func new_campaign(ruler: int) -> String:
 func restart_campaign_mission() -> String:
 	return run_setup.restart_campaign_mission()
 
+func replay_campaign_mission() -> String:
+	return run_setup.replay_campaign_mission()
+
 static func apply_hero_preset(hero: HeroModel, preset: Dictionary) -> HeroModel:
 	return RunSetup.apply_hero_preset(hero, preset)
 
@@ -362,9 +361,6 @@ func siege_defender_mage_guild_level() -> int:
 
 func consume_battle_xp() -> void:
 	battle.consume_battle_xp()
-
-func clear_hero_battle_modifiers(hero: HeroModel) -> void:
-	battle.clear_hero_battle_modifiers(hero)
 
 func complete_battle_lifetimes() -> void:
 	battle.complete_battle_lifetimes()

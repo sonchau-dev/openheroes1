@@ -1,0 +1,28 @@
+{
+  "_source": "heroes.exe 0xaec08, the computer's retreat check, called first on every stack it plays (0xc219f). KB auto-combat-ai.md section 8.",
+  "unspent_stack": 1.2,
+  "town_defender": 1.1,
+  "opponent": 1.1,
+  "min_artifact_value": 1000,
+  "base": 0.16,
+  "_artifact_bonus": "First row whose 'above' the artifacts' total value beats.",
+  "artifact_bonus": [
+    {"above": 10000, "add": 0.06},
+    {"above": 5000, "add": 0.05},
+    {"above": 0, "add": 0.04}
+  ],
+  "_force_penalty": "Above scaled_above the penalty is force / scaled_divisor in whole numbers, which rules a retreat out.",
+  "scaled_above": 40000,
+  "scaled_divisor": 20000,
+  "force_penalty": [
+    {"above": 30000, "sub": 0.08},
+    {"above": 15000, "sub": 0.06},
+    {"above": 5000, "sub": 0.04},
+    {"above": 2500, "sub": 0.02}
+  ],
+  "xp_divisor": 200000,
+  "xp_max": 0.03,
+  "attacker": 0.06,
+  "max_level": 4,
+  "per_level_below_max": 0.03
+}

@@ -51,7 +51,7 @@
     "divisor": 4
   },
 
-  "dragon_city": {"gold": 1000, "factor": 1.5},
+  "dragon_city": {"gold": 1000, "factor": 1.5, "arrival_reward": 500},
 
   "_comment_guarded_sites": "Graveyard and shipwreck (0x72df5): per band, trunc(reward x P + battle value) against the band's guard, reward = gold x gold worth + the average artifact value when an artifact comes with it. The bands are the catalog's own outcomes (the original's table: 1000, 2000, 5000 and 2000 + artifact gold against 5 stacks of 2, 3, 5 and 10 ghosts); an unrolled site counts the bands by weight.",
 

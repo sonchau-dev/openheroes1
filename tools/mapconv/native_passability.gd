@@ -36,12 +36,13 @@ const W := 72
 const WALK_ON := [0x1a, 0x1d, 6, 8, 0xb, 0x30, 2, 3, 4, 9, 0x1b, 0x24, 0x2c, 0x2b]
 
 ## {"blocked": {Vector2i: true}, "directional": {Vector2i: true},
-## "sprites": {Vector2i: true}, "objects": {Vector2i: true},
+## "sprites": {Vector2i: true}, "objects": {Vector2i: Vector2i(B8, B7) & 0x7F},
 ## "after_removal": {Vector2i: true when blocked, false when one-way}}, screen
 ## coordinates. Directional cells take Direction.MASK_BUILDING; sprite cells are
 ## every cell with a layer-1 sprite and no B6 bit 0x80, walk-on objects
 ## included; object cells are every cell whose B8 is not 0, scenery included,
-## which the creature-month spawn (0x8026b) skips.
+## which the creature-month spawn (0x8026b) skips: its object class and its
+## second class, the two a right-click names the cell by (0x9b304).
 static func analyse(m: RefCounted) -> Dictionary:
 	var cells := start_cells(m)
 	var blocked := {}
@@ -59,7 +60,7 @@ static func analyse(m: RefCounted) -> Dictionary:
 			if sprite:
 				sprites[tile] = true
 			if c[8] != 0:
-				objects[tile] = true
+				objects[tile] = Vector2i(c[8] & 0x7F, c[7] & 0x7F)
 			if c[7] & 0x80:
 				blocked[tile] = true
 			elif sprite and not ((c[8] & 0x80) and (c[8] & 0x7F) in WALK_ON):

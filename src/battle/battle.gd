@@ -213,17 +213,14 @@ func _ready() -> void:
 
 	# Siege battlefields never contain natural obstacles.
 	if _siege_defender_side >= 0:
-		_layout = {"terrain": "grass", "obstacles": []}
-	elif Game.battlefield_kind == &"ship":
-		_layout = BattlefieldShipScript.layout()
+		_layout = {"terrain": _battle_terrain(), "obstacles": []}
 	elif _shots != null and _shots.reference_obstacles():
 		_layout = BattlefieldLayoutScript.grass_reference()
 	else:
 		var battle_rng := RandomNumberGenerator.new()
 		battle_rng.seed = battle_seed
 		_layout = BattlefieldLayoutScript.generate(_battle_terrain(), battle_rng)
-	if Game.battlefield_kind != &"ship":
-		BattlefieldLayoutScript.paint_obstacles(self, _layout)
+	BattlefieldLayoutScript.paint_obstacles(self, _layout)
 	_draw_tent()
 	_draw_status_bar()
 	if _siege_defender_side >= 0:
@@ -232,6 +229,7 @@ func _ready() -> void:
 		_siege_view.setup(_siege_faction, _siege_defender_side, Hex.ORIGIN, Hex.STEP)
 	var stacks := _build_stacks()
 	var new_state := BattleState.new()
+	new_state.attacker_side = Game.battle.attacker_battle_side()
 	new_state.setup(stacks, battle_seed, BattlefieldLayoutScript.blocked_cells(_layout),
 			_siege_defender_side, Game.siege_defender_has_tavern(),
 			Game.siege_defender_tower_k(), Game.siege_defender_mage_guild_level())
@@ -244,6 +242,8 @@ func _ready() -> void:
 	else:
 		new_state.heroes[0] = _player_hero_for_battle(standalone_fixture)
 		new_state.heroes[1] = Game.enemy_hero
+	new_state.owners = [Game.player_for_battle_side(0), Game.player_for_battle_side(1)]
+	new_state.town_side = Game.battle.town_battle_side()
 	_state = new_state
 
 	var new_view := BattleView.new()
@@ -347,17 +347,9 @@ func _prepare_standalone_spell_targets(stacks: Array) -> void:
 		stack.apply_spell_effect("curse", STANDALONE_SPELL_CHARGES)
 		return
 
-## Terrain that paints the ground and horizon; a siege is always on the grass arena.
-func _ground_terrain() -> String:
-	return "grass" if _siege_defender_side >= 0 else _battle_terrain()
-
 func _battle_terrain() -> String:
 	var terrain: String = _shots.terrain() if _shots != null else ""
-	if terrain != "":
-		return terrain
-	if Game.battle_terrain != "":
-		return Game.battle_terrain
-	return "grass"
+	return terrain if terrain != "" else Game.battle_terrain
 
 # --- turn loop ------------------------------------------------------------
 
@@ -378,21 +370,25 @@ func _auto_resolve() -> void:
 		_fire_tower_engine(actor)
 		if _state.winner() != -1:
 			break
-		if not actor.can_act() or _state.fails_morale(
-				actor, not _uses_player_input(actor.side)):
+		if _state.fails_morale(actor, not _uses_player_input(actor.side)):
 			_state.end_turn(false)
 			iters += 1
 			continue
-		# heroes.exe 0xc2181: a stack acting on its own never prompts a cast.
-		var cast := {} if actor.has_effect("berserk") \
-				else BattleAISpell.choose(_state, actor.side)
-		if not cast.is_empty():
-			SpellCast.cast(_state, actor.side, cast.spell_id, cast.target)
-		if not actor.is_alive():
-			_state.end_turn(false)
-			iters += 1
-			continue
-		var action := BattleAI.choose(_state, actor)
+		var action := BattleAI.berserk_action(_state, actor)
+		if action.is_empty():
+			if BattleAIRetreat.wants(_state, actor.side):
+				_flee(actor.side)
+				break
+			var cast := BattleAISpell.choose(_state, actor.side)
+			if not cast.is_empty():
+				SpellCast.cast(_state, actor.side, cast.spell_id, cast.target)
+				if not actor.is_alive():
+					_state.end_turn()
+					iters += 1
+					continue
+				action = BattleAI.berserk_action(_state, actor)
+			if action.is_empty():
+				action = BattleAI.own_action(_state, actor)
 		_apply_engine(actor, action)
 		_close_turn(actor, action)
 		iters += 1
@@ -407,9 +403,6 @@ func _battle_loop() -> void:
 		await _fire_tower(actor)
 		if _state.winner() != -1:
 			break
-		if not actor.can_act():
-			_state.end_turn(false)   # blind/paralyzed: no full action
-			continue
 		if _state.fails_morale(actor, not _uses_player_input(actor.side)):
 			_set_status(BattleTextScript.morale_freeze(actor.unit, actor.count))
 			await _view.play_morale(actor, false)
@@ -435,13 +428,13 @@ func _info_closed() -> void:
 		await (Engine.get_main_loop() as SceneTree).process_frame
 
 func _fire_catapult_engine(actor: BattleStack) -> void:
-	var ai := not _uses_player_input(_state.siege_defender_side)
+	var ai := not _uses_player_input(_state.siege_attacker_side())
 	while actor.side == _state.siege_attacker_side() and _state.catapult_pending:
 		if _state.catapult_action(ai).is_empty():
 			break
 
 func _fire_catapult(actor: BattleStack) -> void:
-	var ai := not _uses_player_input(_state.siege_defender_side)
+	var ai := not _uses_player_input(_state.siege_attacker_side())
 	while actor.side == _state.siege_attacker_side() and _state.catapult_pending:
 		var shot := _state.catapult_action(ai)
 		if shot.is_empty():
@@ -478,14 +471,12 @@ func _fire_tower(actor: BattleStack) -> void:
 ## side is AI-driven too, including casting from the player's own book
 ## (authentic HOMM1 auto-combat — hitting AUTO hands your hero's spells to the AI).
 func _resolve_action(actor: BattleStack) -> Dictionary:
-	# Berserked (forced attack) stacks, and — via _battle_loop's can_act() skip —
-	# blind/paralyzed stacks, never reach the AISpell cast below: they get no cast
-	# window on this turn. In a multi-stack army the spell still gets cast, just
-	# on a later stack's turn instead of this one's.
-	if actor.has_effect("berserk"):
-		return BattleAI.berserk_action(_state, actor)
 	if not _uses_player_input(actor.side) or _auto:
 		return await _resolve_ai_action(actor)
+	# A berserk stack with nowhere to go is commanded like any other.
+	var forced := BattleAI.berserk_action(_state, actor, true)
+	if not forced.is_empty():
+		return forced
 	var action := await _await_player(actor)
 	# AUTO is handled before this stack takes its full action. This preserves the
 	# active turn instead of treating the button click as a wait/skip command.
@@ -495,6 +486,9 @@ func _resolve_action(actor: BattleStack) -> Dictionary:
 		await _perform(actor, action)
 		if _state.winner() != -1 or not actor.is_alive():
 			return {"action": "pass"}
+		forced = BattleAI.berserk_action(_state, actor, true)
+		if not forced.is_empty():
+			return forced
 		# The turn goes on without the turn-start routine, so a spell's line
 		# stays on the bar until the mouse moves (heroes.exe 0xc23f5).
 		action = await _await_player(actor, false)
@@ -507,9 +501,15 @@ func _resolve_action(actor: BattleStack) -> Dictionary:
 		_cancel_pending_spell()
 	return action
 
-## Pick the computer's spell and troop action for either an enemy stack or the
-## player's active stack after AUTO has been enabled.
+## Pick the computer's retreat, spell or troop action for either an enemy stack or the
+## player's active stack after AUTO has been enabled. A berserk stack does as it
+## is forced to, before all that and again after a cast (heroes.exe 0xbe75f).
 func _resolve_ai_action(actor: BattleStack) -> Dictionary:
+	var forced := BattleAI.berserk_action(_state, actor)
+	if not forced.is_empty():
+		return forced
+	if BattleAIRetreat.wants(_state, actor.side):
+		return {"action": "retreat"}
 	var cast := BattleAISpell.choose(_state, actor.side)
 	if not cast.is_empty():
 		await _perform(actor, {"action": "spell", "spell_id": cast.spell_id, "target": cast.target})
@@ -517,7 +517,10 @@ func _resolve_ai_action(actor: BattleStack) -> Dictionary:
 		# via AUTO) must never reach BattleAI.choose below.
 		if _state.winner() != -1 or not actor.is_alive():
 			return {"action": "pass"}
-	var action := BattleAI.choose(_state, actor)
+		forced = BattleAI.berserk_action(_state, actor)
+		if not forced.is_empty():
+			return forced
+	var action := BattleAI.own_action(_state, actor)
 	_set_status("Auto Combat" if _auto else BattleTextScript.ai_decision(actor, action))
 	# play_move() correctly removes the contour at travel start. Hold the
 	# decision pose first so an enemy mover's outline reaches the screen.
@@ -614,6 +617,10 @@ func _view_feet_of(stack: BattleStack) -> Vector2:
 
 # --- combat action execution ---------------------------------------------
 
+func _flee(side: int) -> void:
+	Game.last_battle_outcome = &"retreat"
+	_state.force_winner(1 - side)
+
 func _apply_engine(actor: BattleStack, a: Dictionary) -> void:
 	match a.action:
 		"move":
@@ -650,10 +657,7 @@ func _perform(actor: BattleStack, a: Dictionary) -> void:
 		"spell":
 			await _perform_spell(actor, a)
 		"retreat":
-			var withdrawer_side := actor.side
-			var winner_side := 1 - withdrawer_side
-			Game.last_battle_outcome = &"retreat"
-			_state.force_winner(winner_side)
+			_flee(actor.side)
 		"surrender":
 			var withdrawer_side := actor.side
 			var winner_side := 1 - withdrawer_side
@@ -716,8 +720,6 @@ func _melee_anim(attacker: BattleStack, defender: BattleStack) -> void:
 		await _view.play_losses(defender, attacker.attack_effect, second.killed > 0)
 		await _play_strike_ability(second, defender, attacker)
 		_view.play_idle(attacker)
-	if attacker.has_effect("berserk"):
-		attacker.clear_effect()   # KB 5.2: berserk ends once the stack has attacked
 
 func _cadence_pause() -> void:
 	if _view != null and _view.instant:
@@ -836,7 +838,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					_show_creature_info(target)
 			return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_A and (_await_actor != null or _auto):
+		if _auto:   # any key takes the command back (heroes.exe 0xbe788)
+			_on_auto()
+		elif event.keycode == KEY_A and _await_actor != null:
 			_on_auto()
 		# Space is the combat loop's own skip (heroes.exe 0xbfad6); S is the
 		# cmbtwin.bin hotkey of the SKIP button. Retreat and surrender keys
@@ -978,9 +982,11 @@ func _set_active_glow(actor: BattleStack) -> void:
 func _show_result() -> void:
 	BattleOutcomeScript.write_survivors(_state.stacks, _player_side, Game.player_army)
 	BattleOutcomeScript.write_survivors(_state.stacks, 1 - _player_side, Game.enemy_army)
-	var won := _state.winner() == _player_side
-	Game.last_winner = 0 if won else 1
+	# With both armies dead nobody wins: the result is a draw, and everyone gets
+	# the defeat window (heroes.exe 0xbfca1, 0xc1367).
 	Game.last_battle_wipeout = _state.stacks.all(func(s): return not s.is_alive())
+	var won := _state.winner() == _player_side and not Game.last_battle_wipeout
+	Game.last_winner = 0 if won else 1
 	if Game.last_battle_outcome.is_empty():
 		Game.last_battle_outcome = &"victory" if won else &"defeat"
 	Game.complete_battle_lifetimes()
@@ -1016,7 +1022,7 @@ func _captured_artifacts(won: bool, hero: HeroModel) -> Array:
 	var loser := _state.heroes[1 - _player_side] as HeroModel
 	if loser == null:
 		return []
-	return HeroModel.capturable_artifacts(hero, loser)
+	return loser.lootable_artifacts()
 
 ## Levels named in the victory line: only for a defender's win in a game with
 ## more than one human (heroes.exe 0xc16a7).
@@ -1176,8 +1182,10 @@ func _on_auto() -> void:
 # --- field render ---------------------------------------------------------
 
 func _draw_background() -> void:
-	var bg_path := BattlefieldGroundScript.background_path(Game.battlefield_kind,
-			_siege_defender_side >= 0, _ground_terrain())
+	var strip: String = Game.battle.battle_horizon
+	if strip == "":   # no map behind this fight
+		strip = BattlefieldGroundScript.horizon(_battle_terrain())
+	var bg_path := BattlefieldGroundScript.background_path(strip)
 	var tex := UiKit.load_texture(bg_path)
 	if tex == null:
 		return
@@ -1191,7 +1199,7 @@ func _draw_background() -> void:
 	add_child(fill)
 
 func _draw_ground() -> void:
-	if Game.battlefield_kind == &"ship":
-		BattlefieldShipScript.paint(self, Hex.ORIGIN, Hex.STEP, BattlefieldShipScript.layout())
+	if _battle_terrain() == "water":
+		BattlefieldShipScript.paint(self, Hex.ORIGIN, Hex.STEP)
 	else:
-		BattlefieldGroundScript.paint(self, Hex.ORIGIN, Hex.STEP, _ground_terrain())
+		BattlefieldGroundScript.paint(self, Hex.ORIGIN, Hex.STEP, _battle_terrain())

@@ -79,36 +79,19 @@ func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 		# Demon Cave RANSOM band (no fight, no plain reward): the hero is
 		# captured and the demon demands `ransom` gold; refusing destroys the
 		# hero. heroes.exe 0xb410a never clears the cell's byte 9 here, so the
-		# cave stays a trap for every later visitor. The pay/destroy_hero side
-		# effects land in InteractionResolver.apply_choice.
-		var ransom := int(band.get("ransom", 0))
-		var player: PlayerState = Game.state.player_of(ctx.player_side) if Game.state != null else null
-		var options: Array = []
-		# Only offer to pay when the kingdom can actually afford it — a broke
-		# captured hero can only be destroyed (authentic HOMM1 ruling).
-		if player != null and player.gold() >= ransom:
-			options = [
-				{"label": "Yes", "pay": ransom},
+		# cave stays a trap for every later visitor. The daemon asks whether or
+		# not the kingdom has the gold; InteractionResolver.apply_choice takes
+		# the gold or the hero.
+		r.choice = {
+			"type": "demon_cave_ransom",
+			"title": GuardedPickup.DEMON_CAVE_TITLE,
+			"prompt": GuardedPickup.DEMON_CAVE_RANSOM_MESSAGE,
+			"object": gp,
+			"options": [
+				{"label": "Yes", "pay": int(band.get("ransom", 0))},
 				{"label": "No", "destroy_hero": true},
-			]
-			r.choice = {
-				"type": "demon_cave_ransom",
-				"title": GuardedPickup.DEMON_CAVE_TITLE,
-				"prompt": GuardedPickup.DEMON_CAVE_RANSOM_MESSAGE,
-				"object": gp,
-				"options": options,
-			}
-		else:
-			# The original does not show a meaningless one-option "Refuse" prompt
-			# when the kingdom cannot pay. It states the fatal outcome, then the
-			# native Okay button closes the event and destroys the hero.
-			r.choice = {
-				"type": "demon_cave_death",
-				"title": GuardedPickup.DEMON_CAVE_TITLE,
-				"prompt": GuardedPickup.DEMON_CAVE_BROKE_MESSAGE,
-				"object": gp,
-				"options": [{"label": "Okay", "destroy_hero": true}],
-			}
+			],
+		}
 		r.source_object = gp
 		return r
 	var guard := gp.guard_army()
@@ -116,6 +99,10 @@ func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 		# "Reward with no fight" band (Demon Cave victory bands or future direct grants):
 		# apply the band's reward NOW via the shared seam and stay battle-free.
 		var player: PlayerState = Game.state.player_of(ctx.player_side) if Game.state != null else null
+		if gp.type == "demon_cave" and gp.rolled_band == 3 and ctx.hero_model != null \
+				and (ctx.hero_model.artifacts.size() >= ctx.hero_model.artifact_capacity()
+				or gp.artifact_assignment_resolved and gp.resolved_artifact_id == ""):
+			gp.rolled_band = 2   # no room or no artifact left: gold instead (0xb402f, 0xb4044)
 		GuardedPickup.apply_reward(gp, gp.rolled_band, player, ctx.hero_model, Game.rng)
 		r.source_object = gp
 		if gp.type == "demon_cave":

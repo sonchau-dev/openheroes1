@@ -60,6 +60,14 @@ const MAP_DESCRIPTIONS := ["",
 ## for all three computer players. Missions 5..8 field one merged opponent.
 const AI_LEVELS := [0, 1, 2, 2, 2, 3, 3, 3, 3, 3]
 
+## The town a mission is about, by mission (heroes.exe data 0x20529 + 82 x (n - 1)).
+## A hero who starts a turn there has no movement that day (0x803fa..0x80419).
+const GOAL_TILES := {1: Vector2i(36, 35), 5: Vector2i(13, 10), 6: Vector2i(62, 20),
+	7: Vector2i(8, 8), 8: Vector2i(66, 69)}
+
+static func goal_tile(id: int) -> Vector2i:
+	return GOAL_TILES.get(id, Vector2i(-1, -1))
+
 static func ai_level(id: int) -> int:
 	return AI_LEVELS[id] if id >= 1 and id < AI_LEVELS.size() else 2
 

@@ -38,29 +38,31 @@ signal closed
 var _exit_rect := Rect2(550, 236, 80, 25)
 var _closing := false
 
-## Full intelligence includes the visiting kingdom too: this is a comparison,
-## not an opponent-only list. human_side remains in the signature for callers
-## shared with the older placeholder implementation.
+## One row per living kingdom, the viewer's own included: this is a comparison.
+## The counts are heroes.exe's (0xbcd8c): a castle is no longer a town, and army
+## strength is the computer's battle rating, with each hero's skills in it.
 static func intel(players: Array, _human_side: int = 0) -> Array:
 	var result: Array = []
 	for p: PlayerState in players:
-		if p == null:
+		if p == null or not p.alive:
 			continue
-		var towns := p.towns.size() if p.owns_town else 0
+		var towns := 0
 		var castles := 0
-		var strength := 0.0
+		var strength := 0
 		if p.owns_town:
 			for town: TownModel in p.towns:
 				if town.has_castle:
 					castles += 1
-				strength += ArmyStrength.of(town.army)
+				else:
+					towns += 1
+				strength += AITileValue.army_rating(town.army)
 		for hero: HeroModel in p.heroes:
-			strength += ArmyStrength.of(hero.army)
+			strength += AITileValue.army_rating(hero.army, hero)
 		var heroes := p.heroes.size()
 		# Some focused tests/legacy saves predate the multi-hero array.
 		if heroes == 0 and p.hero_model != null:
 			heroes = 1
-			strength += ArmyStrength.of(p.hero_model.army)
+			strength += AITileValue.army_rating(p.hero_model.army, p.hero_model)
 		result.append({
 			"side": p.side,
 			"color": clampi(int(p.crest_idx / 4), 0, 3),
@@ -75,7 +77,7 @@ static func intel(players: Array, _human_side: int = 0) -> Array:
 					+ int(p.resources.get("sulfur", 0))
 					+ int(p.resources.get("mercury", 0)),
 			"obelisks": p.puzzle_pieces.size(),
-			"army_strength": int(round(strength)),
+			"army_strength": strength,
 		})
 	return result
 

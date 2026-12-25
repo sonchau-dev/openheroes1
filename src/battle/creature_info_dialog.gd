@@ -10,6 +10,9 @@ const CreatureCatalogScript := preload("res://src/battle/creature_catalog.gd")
 const MONSTERS := UiKit.ART + "monsters/"
 const VIEWARMY := UiKit.ART + "viewarmy/"
 
+## The right-click popup: no buttons, gone when the button is let go.
+var _hold := false
+
 const DIALOG_POS := Vector2(42, 58)
 const DIALOG_SIZE := Vector2(402, 229)
 const PORTRAIT_BOX := Rect2(30, 39, 133, 132)
@@ -37,7 +40,8 @@ func setup(stack: BattleStack, morale := 0, luck := 0,
 
 func setup_slot(unit: String, count: int, morale := 0, luck := 0,
 		hero_attack := 0, hero_defense := 0, allow_dismiss := false,
-		pos := Vector2(119, 20)) -> void:
+		pos := Vector2(119, 20), hold := false) -> void:
+	_hold = hold
 	var stats := CreatureCatalogScript.stats(unit)
 	var base_atk: int = int(stats.get("attack", 0))
 	var base_def: int = int(stats.get("defense", 0))
@@ -165,15 +169,14 @@ func _build(unit: String, count: int, morale: int, luck: int,
 		var row: Array = rows[i]
 		_add_stat_row(dialog, String(row[0]), String(row[1]), String(row[2]), row_y + i * step_y, font)
 
+	if _hold:
+		return
 	if allow_dismiss:
 		var dismiss_button := IcnButton.new()
 		dismiss_button.name = "Dismiss"
 		dismiss_button.setup(VIEWARMY, 2, "dismiss")
 		dismiss_button.position = Vector2(200, 181)
-		dismiss_button.pressed.connect(func(_action):
-			dismissed.emit()
-			_close()
-		)
+		dismiss_button.pressed.connect(func(_action): _confirm_dismiss())
 		dialog.add_child(dismiss_button)
 
 		var exit_button := IcnButton.new()
@@ -228,6 +231,21 @@ func _add_stat_row(parent: Control, key: String, label_text: String, value_text:
 			Vector2(190, y), Vector2(186, 16), font, Color8(240, 240, 240),
 			HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, "Value" + key)
 	val_lbl.visible = false
+
+## heroes.exe asks first, with a Yes/No box (0x7ee7f).
+func _confirm_dismiss() -> void:
+	var box := MapDialogs.confirm(self, "Are you sure you want to dismiss this army?",
+			func(idx: int) -> void:
+				if idx == 0:
+					dismissed.emit()
+					_close())
+	box.layer = layer + 1
+
+func _input(event: InputEvent) -> void:
+	if _hold and event is InputEventMouseButton and not event.pressed \
+			and event.button_index == MOUSE_BUTTON_RIGHT:
+		_close()
+		get_viewport().set_input_as_handled()
 
 func _on_blocker_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:

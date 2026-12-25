@@ -26,11 +26,13 @@ func cast(id: String) -> bool:
 		spells.erase(id)
 	return true
 
-func refresh_all(knowledge: int) -> void:
-	if knowledge <= 0:
-		return
+## No spell keeps more charges than `knowledge` (heroes.exe 0xb5931, run when an
+## artifact that gave Knowledge is taken away).
+func limit(knowledge: int) -> void:
 	for id in spells.keys():
-		spells[id] = knowledge
+		spells[id] = mini(spells[id], knowledge)
+		if spells[id] <= 0:
+			spells.erase(id)
 
 func battle_spells() -> Array:
 	return _filtered("battle")

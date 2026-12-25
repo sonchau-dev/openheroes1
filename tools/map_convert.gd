@@ -181,7 +181,8 @@ static func _native_passability(out: Dictionary, m: RefCounted) -> Dictionary:
 	object_tiles.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return a.y < b.y or (a.y == b.y and a.x < b.x))
 	var object_rows: Array = []
 	for tile: Vector2i in object_tiles:
-		object_rows.append([tile.x, tile.y])
+		var classes: Vector2i = native["objects"][tile]
+		object_rows.append([tile.x, tile.y, classes.x, classes.y])
 	out["object_cells"] = object_rows
 	var left: Dictionary = native["after_removal"]
 	var left_tiles: Array = left.keys()

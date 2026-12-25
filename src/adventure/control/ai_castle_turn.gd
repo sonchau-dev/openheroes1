@@ -10,6 +10,9 @@ var _roster: AIHeroRoster
 var _turn_economy: Dictionary = {}
 var _capture_town_fn: Callable
 var _refresh_boats_fn: Callable
+## Set when a castle rebalance moved troops; the turn runner clears it when it
+## picks a hero.
+var troops_swapped := false
 
 func setup(map: MapData, world: AdventureWorldRenderer, roster: AIHeroRoster,
 		turn_economy: Dictionary, capture_town_fn: Callable,
@@ -47,6 +50,7 @@ func buy(ai: PlayerState) -> void:
 			_roster.stop_hero(ai, hero)
 		if AIController.castle_swap(hero.army, hero.effective_attack(), hero.effective_defense(),
 				town.army, town.has_castle, town_index) != 0:
+			troops_swapped = true
 			_roster.refresh_max_move(ai, hero)
 	ctx.buy_boat = func(town_index: int) -> bool: return buy_boat_at(ai, town_index)
 	ctx.hired_today = ai.ai_hires_on(Game.state.day) > 0
@@ -136,6 +140,8 @@ func town_entrance(side: int) -> Vector2i:
 	var t := _map.town_of_side(side)
 	return t.action_tile if t != null else Vector2i(-1, -1)
 
+## heroes.exe 0x759c4 -> 0x746d8: the hero learns at the guild and trades troops
+## with the garrison.
 func visit_own_castle(ai: PlayerState, town: TownModel) -> void:
 	var model := ai.active()
 	if model == null or town == null:
@@ -149,15 +155,18 @@ func visit_own_castle(ai: PlayerState, town: TownModel) -> void:
 	if castle == null or model.tile != castle.action_tile:
 		return
 	var home_hero := _roster.hero_for_side(ai.side)
-	if home_hero != null:
-		home_hero.move_points = 0
-	model.move_points = 0
-	AIController.castle_guild(model, town)
+	# The visit costs no movement and buys nothing; two things end the day
+	# here: a spell book he cannot pay for, and few points left in a town taken
+	# from a human today (0x75028..0x75053).
+	if not AIController.castle_guild(model, town) \
+			or (Game.battle.taken_from_human == [model.hero_name, town.object_id, Game.state.day] \
+			and model.move_points <= int(AIController.rules().get("conquest_rest_points", 20))):
+		_roster.stop_hero(ai, model)
 	if AIController.castle_swap(model.army, model.effective_attack(), model.effective_defense(),
 			town.army, town.has_castle) != 0:
+		troops_swapped = true
 		if home_hero != null:
 			home_hero.max_move_points = Hero.calculate_model_max_move(model, _map.objects if _map != null else [], ai.side, ai.ai_level)
-	buy(ai)
 
 func hostile_town_targets(ai: PlayerState) -> Array:
 	var out: Array = []
