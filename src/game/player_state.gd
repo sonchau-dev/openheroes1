@@ -70,6 +70,13 @@ var dig_tile: Vector2i = Vector2i(-1, -1)
 # ai_hires_on()): the buy allows one hire a turn (heroes.exe 0x27c08).
 var ai_hire_day: int = 0
 var ai_hires_today: int = 0
+# What the last new day added to the treasury, by resource (heroes.exe player
+# +0xd5): the income a computer player reckons with all day. Empty when no new
+# day has recorded it.
+var day_income: Dictionary = {}
+# A computer's economy snapshot for the turn it is in, kept across the scene
+# switch of a battle fought mid-turn. Not saved.
+var turn_economy: Dictionary = {}
 
 func color_name() -> String:
 	const COLOR_NAMES := ["Blue", "Green", "Red", "Yellow"]
@@ -86,11 +93,6 @@ var explored_h: int = 0
 ## data/knowledge_base/adventure-object-catalog.md's Obelisk row). Kingdom-wide
 ## like `explored` above, not per-hero, and persisted by to_dict()/from_dict().
 var puzzle_pieces: Array = []
-
-## True once this player has visited every obelisk on the map (total_obelisks,
-## counted by the caller from MapData.objects). 0 obelisks never counts as solved.
-func puzzle_solved(total_obelisks: int) -> bool:
-	return total_obelisks > 0 and puzzle_pieces.size() >= total_obelisks
 
 func explored_init(w: int, h: int) -> void:
 	if w == explored_w and h == explored_h and not explored.is_empty():
@@ -180,6 +182,21 @@ func remove_town(object_id: int) -> TownModel:
 	return model
 
 ## Add a {resource: amount} bag. "gold" routes to the town; the rest to resources.
+## What the kingdom earns when `ended_day` ends: towns, every carried gold
+## artifact, mines and Dragon City, with a computer's adjustments for its level.
+func income(objects: Array, ended_day: int) -> Dictionary:
+	var out := {"gold": daily_income}
+	for hero: HeroModel in heroes:
+		out["gold"] += hero.daily_gold_bonus()
+	for o: Variant in objects:
+		if (o is Mine or o is DragonCity) and o.owner == side:
+			var daily: Dictionary = o.daily_yield()
+			for res: String in daily:
+				out[res] = int(out.get(res, 0)) + int(daily[res])
+	if is_ai:
+		AIController.adjust_income(out, ai_level, (ended_day - 1) % 7 + 1)
+	return out
+
 func add_resources(bag: Dictionary) -> void:
 	for k: String in bag.keys():
 		var amt := int(bag[k])
@@ -220,12 +237,12 @@ func remove_hero(h: HeroModel) -> void:
 		active_hero = clampi(active_hero, 0, heroes.size() - 1)
 		hero_model = heroes[0]
 
+## A sailing hero's boat goes with him (heroes.exe 0xb1b48, 0xb1dc7).
 func dismiss_hero(h: HeroModel, rng: RandomNumberGenerator = null, pool: HeroPool = null) -> bool:
 	if h == null or not heroes.has(h):
 		return false
 	remove_hero(h)
 	returning_heroes.erase(h)
-	_return_boat(h)
 	var p: HeroPool = pool if pool != null else _get_hero_pool()
 	if p != null:
 		p.release_hero(h, rng)
@@ -239,7 +256,6 @@ func return_to_tavern(h: HeroModel, preserve_army: bool,
 	if h == null or not heroes.has(h):
 		return false
 	remove_hero(h)
-	_return_boat(h)
 	if not preserve_army:
 		h.army = HeroFactory.starting_army_for_class(h.hero_class, rng)
 	h.tile = Vector2i(-1, -1)
@@ -254,6 +270,9 @@ func return_to_tavern(h: HeroModel, preserve_army: bool,
 	var p: HeroPool = pool if pool != null else _get_hero_pool()
 	if p != null:
 		p.return_to_tavern(h, side, preserve_army, rng)
+		# Two in one week can land on the same slot: the first is anyone's then.
+		returning_heroes.assign(returning_heroes.filter(func(r: HeroModel) -> bool:
+			return not p.free_queue.has(r)))
 	return true
 
 func note_ai_hire(day: int) -> void:
@@ -279,14 +298,6 @@ func _get_game_state() -> GameState:
 		if game_node != null:
 			return game_node.state
 	return null
-
-## A hero that leaves the map while sailing leaves its boat, unowned, where it was.
-func _return_boat(h: HeroModel) -> void:
-	if h.travel_mode != &"sea" or h.carried_boat_id < 0 or h.tile == Vector2i(-1, -1):
-		return
-	var state := _get_game_state()
-	if state != null:
-		state.place_boat(h.carried_boat_id, h.tile, -1, h.facing)
 
 func abandon_heroes(rng: RandomNumberGenerator = null, pool: HeroPool = null) -> Array[HeroModel]:
 	var abandoned: Array[HeroModel] = []
@@ -367,7 +378,7 @@ func hire(h: HeroModel, at: Vector2i, pool: HeroPool = null, rng: RandomNumberGe
 	active_hero = heroes.size() - 1
 	var p: HeroPool = pool if pool != null else _get_hero_pool()
 	if p != null:
-		p.on_hero_hired(h, side, rng)
+		p.on_hero_hired(h, side, rng, is_ai)
 	return true
 
 ## --- save/load ---
@@ -409,6 +420,7 @@ func to_dict() -> Dictionary:
 		"dig_confidence": dig_confidence,
 		"dig_tile": [dig_tile.x, dig_tile.y],
 		"ai_hire_log": [ai_hire_day, ai_hires_today],
+		"day_income": day_income.duplicate(),
 		"explored": Marshalls.raw_to_base64(explored) if not explored.is_empty() else "",
 		"explored_w": explored_w,
 		"explored_h": explored_h,
@@ -466,6 +478,9 @@ static func from_dict(d: Dictionary) -> PlayerState:
 	p.dig_confidence = int(d.get("dig_confidence", 0))
 	var dig: Array = d.get("dig_tile", [-1, -1])
 	p.dig_tile = Vector2i(int(dig[0]), int(dig[1])) if dig.size() >= 2 else Vector2i(-1, -1)
+	var income_log: Dictionary = d.get("day_income", {})
+	for kind: String in income_log:
+		p.day_income[kind] = int(income_log[kind])
 	var hire_log: Array = d.get("ai_hire_log", [0, 0])
 	if hire_log.size() >= 2:
 		p.ai_hire_day = int(hire_log[0])

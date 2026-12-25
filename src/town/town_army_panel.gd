@@ -35,7 +35,6 @@ var army_nodes: Array = []
 var pos_row: Array = [[], []]
 var sel_row: int = -1
 var sel_col: int = -1
-var sel_shift: bool = false
 var split_dialog: SplitDialog = null
 var army_dialog: CreatureInfoDialog = null
 var res_labels: Array = []
@@ -432,17 +431,14 @@ func on_slot_click(root: Node2D, col: int, row: int, shift_pressed: bool,
 		if pos_row[row][col] != null:
 			sel_row = row
 			sel_col = col
-			sel_shift = shift_pressed
 	elif sel_row == row and sel_col == col:
 		if pos_row[row][col] != null:
 			open_creature_dialog(root, col, row, player, refresh_fn)
 		else:
 			sel_row = -1
 			sel_col = -1
-			sel_shift = false
 	else:
-		var is_shift: bool = shift_pressed or sel_shift or Input.is_key_pressed(KEY_SHIFT)
-		sel_shift = false
+		var is_shift: bool = shift_pressed or Input.is_key_pressed(KEY_SHIFT)
 		var src: Array = pos_row[sel_row]
 		var dst: Array = pos_row[row]
 		var src_slot = src[sel_col]
@@ -458,22 +454,13 @@ func on_slot_click(root: Node2D, col: int, row: int, shift_pressed: bool,
 					existing_dst_col = c
 					break
 
-			var can_split: bool = is_shift and src_count > 1 and (
-				(existing_dst_col < 0 and dst_slot == null) or
-				(existing_dst_col >= 0 and (col == existing_dst_col or dst_slot == null))
-			)
-			if can_split:
-				var max_move := src_count
-				if sel_row == 1 and row == 0 and count_occupied_row(1) <= 1:
-					max_move = src_count - 1
-					if max_move < 1:
-						if status_label != null:
-							status_label.text = "Cannot move last army to garrison."
-						return
+			# Shift splits whenever the other army holds this creature, whatever
+			# slot was clicked, or the slot is empty (heroes.exe 0xb8c52, 0xb8d09).
+			if is_shift and (existing_dst_col >= 0 or dst_slot == null):
 				var from_name := "Hero's Army" if sel_row == 1 else "Garrison"
 				var to_name := "Garrison" if sel_row == 1 else "Hero's Army"
 				var target_col := existing_dst_col if existing_dst_col >= 0 else col
-				open_split_dialog(root, src_unit, from_name, to_name, src_count, max_move,
+				open_split_dialog(root, src_unit, from_name, to_name, src_count,
 						sel_row, sel_col, row, target_col, game, refresh_fn)
 				return
 
@@ -518,14 +505,14 @@ func on_slot_click(root: Node2D, col: int, row: int, shift_pressed: bool,
 	refresh_fn.call()
 
 func open_split_dialog(root: Node2D, unit: String, from_name: String, to_name: String,
-		src_count: int, max_move: int, s_row: int, s_col: int, d_row: int, d_col: int,
+		src_count: int, s_row: int, s_col: int, d_row: int, d_col: int,
 		game: GameState, refresh_fn: Callable) -> void:
 	if split_dialog != null:
 		return
 	var dlg := SplitDialog.new()
 	root.add_child(dlg)
 	split_dialog = dlg
-	dlg.open(unit, from_name, to_name, 1, max_move)
+	dlg.open(unit, from_name, to_name, src_count)
 	dlg.confirmed.connect(func(qty: int):
 		var src: Array = pos_row[s_row]
 		var dst: Array = pos_row[d_row]
@@ -536,11 +523,7 @@ func open_split_dialog(root: Node2D, unit: String, from_name: String, to_name: S
 			dst[d_col] = { "unit": unit, "count": qty }
 		else:
 			dst[d_col] = { "unit": unit, "count": int(dst[d_col].get("count", 0)) + qty }
-		var rem := int(s_slot.get("count", 0)) - qty
-		if rem <= 0:
-			src[s_col] = null
-		else:
-			src[s_col] = { "unit": unit, "count": rem }
+		src[s_col] = { "unit": unit, "count": int(s_slot.get("count", 0)) - qty }
 		sel_row = -1
 		sel_col = -1
 		sync_army(0, game)

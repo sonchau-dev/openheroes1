@@ -90,7 +90,7 @@ func end_turn() -> void:
 func resume_ai_phase(notice: CanvasLayer = null) -> void:
 	ai_phase_changed.emit(true)
 	await await_notice(notice)
-	await _run_remaining_ai()
+	await _run_remaining_ai(true)
 
 ## Hold the turn until a modal message raised mid-turn is dismissed.
 ## Headless runs have nobody to press OKAY.
@@ -99,7 +99,10 @@ func await_notice(notice: CanvasLayer) -> void:
 			and DisplayServer.get_name() != "headless":
 		await notice.closed
 
-func _run_remaining_ai() -> void:
+## `resumed` when a battle interrupted the turn of the side at the cursor: it
+## carries on without its turn-start buy (heroes.exe fights inside the move loop
+## and goes back to it, 0x6bbcb..0x6bbfc).
+func _run_remaining_ai(resumed := false) -> void:
 	var players := Game.state.ai_players() if Game.state != null else []
 	while true:
 		var ai: PlayerState = null
@@ -115,10 +118,11 @@ func _run_remaining_ai() -> void:
 		Game.ai_turn_cursor = ai.side
 		if ai.alive:
 			ai_player_started.emit(ai.side, clampi(ai.crest_idx / 4, 0, 4))
-			if await _ai.run_turn(ai):
+			if await _ai.run_turn(ai, resumed):
 				return   # scene switches to battle; the side resumes on return
 			ai.end_turn_townless()
 			_banish_if_expired(ai)
+		resumed = false
 		Game.ai_turn_cursor = ai.side + 1
 	await finish_day()
 

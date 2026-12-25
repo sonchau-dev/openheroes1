@@ -16,8 +16,7 @@ const ACTIONS := ["next_hero", "move", "kingdom", "end_turn", "flag", "system"]
 
 
 signal action(act: String)
-signal inspect_requested(button_idx: int, screen_pos: Vector2)
-signal inspect_dismissed
+signal inspect_requested(button_idx: int)
 
 var _slots: Array = []   # [{rect:Rect2, sprite:Sprite2D, enabled:bool}]
 var _rect: Rect2
@@ -89,16 +88,10 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	var mb := event as InputEventMouseButton
 	if mb.button_index == MOUSE_BUTTON_RIGHT:
-		if mb.pressed:
-			for slot in _slots.size():
-				var s: Dictionary = _slots[slot]
-				if (s.rect as Rect2).has_point(mb.position):
-					inspect_requested.emit(slot, mb.position)
-					accept_event()
-					return
-		else:
-			inspect_dismissed.emit()
-			accept_event()
+		for slot in _slots.size():
+			if mb.pressed and (_slots[slot].rect as Rect2).has_point(mb.position):
+				inspect_requested.emit(slot)
+		accept_event()
 		return
 	if mb.button_index != MOUSE_BUTTON_LEFT:
 		return

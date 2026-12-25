@@ -57,17 +57,11 @@ func _init() -> void:
 	_text_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_dialog.add_child(_text_label)
 
-func show_info(title_text: String, body_text: String, mouse_pos: Vector2) -> void:
-	if title_text.is_empty() and body_text.is_empty():
+func show_info(text: String, mouse_pos: Vector2) -> void:
+	if text.is_empty():
 		hide_info()
 		return
-
-	if body_text.is_empty():
-		_text_label.text = title_text
-	elif title_text.is_empty():
-		_text_label.text = body_text
-	else:
-		_text_label.text = "%s\n%s" % [title_text, body_text]
+	_text_label.text = text
 
 	var clamped_x: float
 	var clamped_y: float

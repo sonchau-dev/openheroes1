@@ -74,18 +74,21 @@ static func effect_value(s: BattleStack, spell_id: String) -> int:
 	var w: float = PackedFloat32Array([float(weights[spell_id])])[0]
 	var base := float(stack_value(s))
 	var v := 0
+	# 0xca23a reads the stack's flags and speed as its current spell left them: a
+	# slowed flyer walks and a blinded stack has speed 0 (0xc60c5, 0xc6382).
+	var speed := 0 if s.has_effect("blind") else s.effective_speed()
 	match spell_id:
 		"slow":
 			if s.is_shooter():
 				v = 0
-			elif s.flying:
+			elif s.is_flying():
 				v = int(base * w * float(_data().get("slow_flyer_factor", 3.0)))
 			else:
-				v = int(float(s.speed - 1) * base * w)
+				v = int(float(speed - 1) * base * w)
 		"haste":
-			if s.flying or s.is_shooter() or s.speed >= 3:
+			if s.is_flying() or s.is_shooter() or speed >= 3:
 				v = 0
-			elif s.speed < 2:
+			elif speed < 2:
 				v = int(base * w)
 			else:
 				v = int(base * w * float(_data().get("haste_medium_factor", 0.5)))
@@ -103,8 +106,15 @@ static func _result(score: int, target: Variant) -> Dictionary:
 static func _shift(sp: int) -> int:
 	return int(_data().get("spell_power_shift", {}).get(str(sp), 0))
 
+## The side's stacks in the order the original looks at them: row by row, left
+## to right (0xca543), so of equal targets the upper, then the left one wins.
 static func _alive(state: BattleState, side: int) -> Array:
-	return state.stacks.filter(func(s): return s.is_alive() and s.side == side)
+	var out := state.stacks.filter(func(s): return s.is_alive() and s.side == side)
+	out.sort_custom(func(a, b): return _cell_index(a) < _cell_index(b))
+	return out
+
+static func _cell_index(s: BattleStack) -> int:
+	return s.hex.y * Hex.COLS + mini(s.cells()[0].x, s.cells()[-1].x)
 
 static func _current_effect(s: BattleStack) -> String:
 	return String(s.active_effect.get("id", ""))
@@ -242,7 +252,12 @@ static func _damage_score(state: BattleState, side: int, spell_id: String, hit: 
 		partial[s.side] += int((float(kills * hp) + float(rest) * wound_factor) * float(value) / float(hp))
 		whole[s.side] += kills * value
 	var foe := 1 - side
-	if wiped[0] >= _alive(state, 0).size() or wiped[1] >= _alive(state, 1).size():
+	# Against the stacks each side started with, so a side that has already
+	# lost one can no longer be finished off (0xcace7..0xcad07).
+	var stacks := [0, 0]
+	for s: BattleStack in state.stacks:
+		stacks[s.side] += 1
+	if wiped[0] >= stacks[0] or wiped[1] >= stacks[1]:
 		if whole[side] <= 0:
 			return int(data.get("finishing_blow_base", 100000000)) \
 					- int(data.get("finishing_blow_cost", {}).get(spell_id, 0))

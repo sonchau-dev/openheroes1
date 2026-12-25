@@ -37,8 +37,8 @@ const MINE_RESOURCE := {0: "wood", 1: "mercury", 2: "ore", 3: "sulfur",
 	4: "crystal", 5: "gems", 6: "gold"}
 
 ## mons32 index to creature. Index 28 is the editor's unrestricted monster
-## placeholder and 29 to 33 are its five ascending strength classes; all six are
-## rolled at run time, so they are absent here on purpose.
+## placeholder and 29 to 32 are its four strength classes; all five are rolled at
+## run time, so they are absent here on purpose. 33 marks a placed hero.
 const MONS32_CREATURE := {
 	0: "peasant", 1: "archer", 2: "pikeman", 3: "swordsman", 4: "cavalry",
 	5: "paladin", 6: "goblin", 7: "orc", 8: "wolf", 9: "ogre", 10: "troll",
@@ -47,7 +47,18 @@ const MONS32_CREATURE := {
 	21: "minotaur", 22: "hydra", 23: "dragon", 24: "rogue", 25: "nomad",
 	26: "ghost", 27: "genie",
 }
-const RANDOM_STACK_IDS := [191, 195, 196, 197, 198, 199]
+const RANDOM_STACK_IDS := [191, 195, 196, 197, 198]
+
+## Class of a cell where the author placed a hero (heroes.exe 0x7bfed). Its B9
+## names a HERO_RECORD block.
+const HERO_CLASS := 199
+const HERO_RECORD := 75
+const TOWN_RECORD := 70
+
+## Hero id 0 to 35 is the portrait number: nine heroes a class in our faction order.
+## A town record's building bits 1 to 4; bit 0 is the Mage Guild and bits 7 to 12
+## the dwellings by tier (heroes.exe masks the word with 0x1f9f, 0x7aab2).
+const TOWN_BUILDING_BIT := {1: "thieves_guild", 2: "tavern", 3: "shipyard", 4: "well"}
 
 ## town32 is ten blocks of twelve sprites, four wide and three tall, paired
 ## town then castle per faction in art order Knight, Sorceress, Barbarian,
@@ -84,7 +95,7 @@ const PASSABLE_SCENERY_CLASSES := [49, 50]
 
 ## Sprites the original treats as run-time placeholders rather than final art:
 ## the purple random town, castle, mine and resource plates, the five
-## random-monster classes and the random-artifact frame. Withheld from both art
+## random-monster frames, the placed-hero frame and the random-artifact frame. Withheld from both art
 ## and decor so our own resolved sprite draws instead.
 static func is_placeholder(dir: String, index: int) -> bool:
 	match dir:
@@ -120,7 +131,7 @@ const B8_TYPE := {
 	167: "dwelling", 169: "stone_liths", 170: "wagon_camp", 172: "whirlpool",
 	173: "windmill", 176: "artifact", 189: "artifact", 190: "resource",
 	191: "stack", 192: "town", 193: "town", 195: "stack", 196: "stack",
-	197: "stack", 198: "stack", 199: "stack",
+	197: "stack", 198: "stack",
 }
 
 ## Editor inspection and scenery classes that carry a high B8 but have no visit
@@ -156,9 +167,9 @@ const DWELLING_TITLE := {139: "Ancient Lamp", 141: "Straw Hut", 142: "House",
 ## Adventure map dwelling stats, from KB objects.md 7.1 and 7.3.
 const DWELLING_STATS := {
 	"peasant": {"weekly_min": 5, "weekly_max": 10, "initial_min": 20, "initial_max": 50},
-	"archer": {"weekly_min": 1, "weekly_max": 4, "initial_min": 1, "initial_max": 4},
+	"archer": {"weekly_min": 2, "weekly_max": 4, "initial_min": 1, "initial_max": 4},
 	"goblin": {"weekly_min": 3, "weekly_max": 6, "initial_min": 10, "initial_max": 30},
-	"dwarf": {"weekly_min": 1, "weekly_max": 3, "initial_min": 1, "initial_max": 3},
+	"dwarf": {"weekly_min": 2, "weekly_max": 4, "initial_min": 1, "initial_max": 3},
 	"nomad": {"cost": 200, "weekly_min": 1, "weekly_max": 3, "initial_min": 10,
 		"initial_max": 20},
 	"genie": {"cost": 650, "cost_resources": {"gold": 650, "gems": 1}, "weekly": 0,

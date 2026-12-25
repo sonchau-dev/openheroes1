@@ -128,10 +128,12 @@ static func roll_band(bands: Array, rng: RandomNumberGenerator) -> int:
 ## exercise it without a battle. `player` receives gold (PlayerState.add_resources,
 ## gold routes to the town); `hero_model` receives exp + artifact. Sets `looted`.
 ## Guards against an unrolled / out-of-range band (no-op, no loot flag flip).
+## Returns the artifact the hero got, "" for none: a full bag takes none, and
+## the window then shows none (heroes.exe 0xb5311).
 static func apply_reward(obj: GuardedPickup, band: int, player: PlayerState,
-		hero_model: HeroModel, rng: RandomNumberGenerator = null) -> void:
+		hero_model: HeroModel, rng: RandomNumberGenerator = null) -> String:
 	if obj == null or band < 0 or band >= obj.outcomes.size():
-		return
+		return ""
 	var reward: Dictionary = (obj.outcomes[band] as Dictionary).get("reward", {})
 	var gold := int(reward.get("gold", 0))
 	if gold != 0 and player != null:
@@ -150,15 +152,19 @@ static func apply_reward(obj: GuardedPickup, band: int, player: PlayerState,
 			obj.artifact_assignment_resolved = true
 		else:
 			art = ""
-	if art != "" and hero_model != null:
-		if ArtifactCatalog.shared().has(art):
-			hero_model.add_artifact(art)
-		elif hero_model.artifacts.size() < hero_model.artifact_capacity():
+	if art != "" and hero_model != null \
+			and hero_model.artifacts.size() < hero_model.artifact_capacity():
+		if not ArtifactCatalog.shared().has(art):
 			# Preserve legacy/modded site IDs from pre-catalog maps and saves.
 			hero_model.artifacts.append(art)
+		elif not hero_model.add_artifact(art):
+			art = ""
+	else:
+		art = ""
 	# No morale change on a win: heroes.exe's guarded encounter (0xb507f) never
 	# touches morale. The penalty belongs to searching a plundered site.
 	obj.looted = true
+	return art
 
 func save_state() -> Dictionary:
 	var d := super.save_state()

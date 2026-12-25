@@ -37,6 +37,7 @@ var _landmark_objects: Array[MapObject] = []
 var _landmark_markers: Array[Dictionary] = []
 
 signal pan_requested(world_pos: Vector2)
+signal inspect_requested
 
 static func cell_color(map: MapData, fog: FogLayer, x: int, y: int) -> Color:
 	if map == null:
@@ -325,6 +326,9 @@ func _draw_dashed_rect(r: Rect2, col: Color) -> void:
 func _gui_input(event: InputEvent) -> void:
 	if show_logo:
 		return
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+		inspect_requested.emit()
+		accept_event()
 	var pressed_drag: bool = event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
 	var moving: bool = event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0
 	if pressed_drag or moving:

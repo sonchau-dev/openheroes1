@@ -27,18 +27,16 @@ var _map_origin_px := Vector2.ZERO
 var _input_blocker: Control
 var _reveal_order: Array[int] = []
 
-## Buried Ultimate Artifact tile iff the player has solved this map's puzzle.
-static func cross_tile(map: MapData, player: PlayerState, total_obelisks: int) -> Vector2i:
-	if map == null or player == null or not player.puzzle_solved(total_obelisks):
+## The buried Ultimate Artifact's tile. Its X is painted with the ground under
+## the pieces whether or not the puzzle is finished (heroes.exe 0x9fc9f).
+static func cross_tile(map: MapData) -> Vector2i:
+	if map == null:
 		return Vector2i(-1, -1)
-	var ua: Dictionary = map.ultimate_artifact
-	if ua.is_empty():
-		return Vector2i(-1, -1)
-	var tile_v: Variant = ua.get("tile", null)
-	if tile_v is Vector2i:
-		return tile_v
-	if tile_v is Array and (tile_v as Array).size() == 2:
-		return Vector2i(int(tile_v[0]), int(tile_v[1]))
+	var raw: Variant = map.ultimate_artifact.get("tile", null)
+	if raw is Vector2i:
+		return raw
+	if raw is Array and (raw as Array).size() == 2:
+		return Vector2i(int(raw[0]), int(raw[1]))
 	return Vector2i(-1, -1)
 
 ## Fixed HOMM1-TE behavior: every visit reveals its proportional share and the
@@ -84,7 +82,8 @@ static func newly_revealed_piece_indices(order: Array[int], previous_visited: in
 ## Top-left world pixel of the native-size 448px crop. heroes.exe 0x9fa91
 ## starts 7 tiles up-left of the buried tile and nudges that by a
 ## position-derived -1..1 tiles across and -2..2 down, so the X is never in
-## the exact middle. Clamp like the adventure camera so a hand-authored map's
+## the exact middle. The original paints the cells from the screen's corner,
+## so the frame hides the first half cell. Clamp like the adventure camera so a hand-authored map's
 ## treasure near an edge does not expose empty space.
 static func map_origin_px(map: MapData, focus_tile: Vector2i) -> Vector2:
 	if map == null:
@@ -96,7 +95,7 @@ static func map_origin_px(map: MapData, focus_tile: Vector2i) -> Vector2:
 	var dy := (2 * x + 5 * y) % 3 - 1
 	if (x + y) % 3 != 1 and (x + y) % 2 == 1:
 		dy += signi(dy)
-	var wanted := Vector2(x - 7 + dx, y - 7 + dy) * tile_size
+	var wanted := Vector2(x - 7 + dx, y - 7 + dy) * tile_size + MAP_RECT.position
 	var maximum := (map.pixel_size() - MAP_RECT.size).max(Vector2.ZERO)
 	return Vector2(clampf(wanted.x, 0.0, maximum.x), clampf(wanted.y, 0.0, maximum.y))
 
@@ -105,7 +104,7 @@ func open(map: MapData, player: PlayerState, total_obelisks: int,
 	_map = map
 	_player = player
 	_total_obelisks = total_obelisks
-	_cross = cross_tile(map, player, total_obelisks)
+	_cross = cross_tile(map)
 	layer = 200
 
 	# Full-screen modal input shield. The live adventure HUD stays visible in the
@@ -120,9 +119,7 @@ func open(map: MapData, player: PlayerState, total_obelisks: int,
 	if _map == null:
 		return
 
-	var focus := _authored_artifact_tile(_map)
-	if focus == Vector2i(-1, -1):
-		focus = Vector2i(_map.width / 2, _map.height / 2)
+	var focus := _cross if _cross != Vector2i(-1, -1) else Vector2i(_map.width / 2, _map.height / 2)
 	_map_origin_px = map_origin_px(_map, focus)
 	# shortcut: the original rolls the hops live per game; a seed fixed per
 	# side and buried tile keeps the picture stable across save/load.
@@ -162,16 +159,6 @@ func open(map: MapData, player: PlayerState, total_obelisks: int,
 
 	_add_cover_pieces(previous_visited_obelisks)
 	_add_control_panel()
-
-func _authored_artifact_tile(map: MapData) -> Vector2i:
-	if map == null or map.ultimate_artifact.is_empty():
-		return Vector2i(-1, -1)
-	var raw: Variant = map.ultimate_artifact.get("tile", null)
-	if raw is Vector2i:
-		return raw
-	if raw is Array and (raw as Array).size() == 2:
-		return Vector2i(int(raw[0]), int(raw[1]))
-	return Vector2i(-1, -1)
 
 func _add_cover_pieces(previous_visited_obelisks: int) -> void:
 	var spec := SpecLoader.load_spec(PUZZLE_DIR + "spec.json")
@@ -239,17 +226,17 @@ func _add_control_panel() -> void:
 
 func _add_cross() -> void:
 	# The original draws its own red-and-white route X (route/0013, the
-	# unreachable-destination marker) on the buried tile, centered like the
-	# adventure map's route arrows.
+	# unreachable-destination marker) two pixels low in the buried tile
+	# (0x9fcaf).
 	var tile_size := maxi(_map.tile_size, 1)
 	var mark := Sprite2D.new()
 	mark.name = "TreasureMark"
 	var cross_tex: Texture2D = MapArtResolver.get_atlas_texture("route/%04d.png" % RouteArrows.DEST_RED)
 	mark.texture = cross_tex if cross_tex != null else (load(ROUTE_DIR + "%04d.png" % RouteArrows.DEST_RED) as Texture2D)
-	mark.centered = true
+	mark.centered = false
 	mark.z_index = AdventureDepth.Z_ROUTE
-	mark.position = MAP_RECT.position + Vector2(_cross) * tile_size \
-			+ Vector2.ONE * (tile_size * 0.5) - _map_origin_px
+	mark.position = MAP_RECT.position + Vector2(_cross) * tile_size - _map_origin_px \
+			+ Vector2(SpecLoader.sprite(ROUTE_DIR, RouteArrows.DEST_RED).get("offset", Vector2.ZERO)) + Vector2(0, 2)
 	add_child(mark)
 
 func _input(event: InputEvent) -> void:

@@ -151,28 +151,16 @@ func cycle_next_hero(cam: MapCamera, hud: AdventureHud, input: AdventureInputCon
 	if Game.state == null or Game.state.players.is_empty():
 		return false
 	var human := Game.state.human()
-	if human.heroes.size() <= 1:
-		if hero != null and cam != null:
-			cam.center_on(hero.center())
-			return true
-		return false
-
-	var curr_idx := human.active_hero
-	var next_idx := -1
-	for i in range(1, human.heroes.size()):
-		var idx := (curr_idx + i) % human.heroes.size()
-		if idx < heroes.size():
-			var h_node: Hero = heroes[idx]
-			if h_node.move_points > 0:
-				next_idx = idx
-				break
-
-	if next_idx != -1:
-		set_active_hero(next_idx, hud, input, cam, persist_fn, update_ui_fn)
-		return true
-	else:
-		if hero != null and cam != null:
-			cam.center_on(hero.center())
+	# heroes.exe 0x76a40: from the hero after the current one round to the
+	# current one himself, the first who can pay a step is selected. With a
+	# town selected no hero is current.
+	var town_selected := hud != null and hud.roster_panel != null \
+			and hud.roster_panel.get_selected_kind() == 2
+	var current := -1 if town_selected else human.active_hero
+	for i in range(1, human.heroes.size() + 1):
+		var idx := (current + i) % human.heroes.size()
+		if idx < heroes.size() and (heroes[idx] as Hero).has_enough_movement_to_move():
+			set_active_hero(idx, hud, input, cam, persist_fn, update_ui_fn)
 			return true
 	return false
 
@@ -210,7 +198,7 @@ func cycle_next_town(map_data: MapData, hud: AdventureHud, cam: MapCamera) -> bo
 	return false
 
 func on_town_selected(town: TownObject, hud: AdventureHud,
-		on_double_click_fn: Callable) -> void:
+		on_double_click_fn: Callable, cam: MapCamera = null) -> void:
 	if town == null or Game.state == null:
 		return
 	var human := Game.state.human()
@@ -233,6 +221,8 @@ func on_town_selected(town: TownObject, hud: AdventureHud,
 	if hud != null and hud.roster_panel != null:
 		hud.roster_panel.set_selected_kind(2)
 		hud.roster_panel.refresh()
+	if cam != null:
+		cam.center_on((Vector2(town.action_tile) + Vector2(0.5, 0.5)) * 32.0)
 
 func on_town_double_clicked(town: TownObject, hud: AdventureHud,
 		input: AdventureInputController, get_hero_at_fn: Callable,
@@ -265,11 +255,6 @@ func on_town_double_clicked(town: TownObject, hud: AdventureHud,
 func on_hero_double_clicked(current_army_fn: Callable) -> void:
 	if hero != null:
 		Game.to_hero(Game.ensure_player_hero(current_army_fn.call()))
-
-func on_hero_selected(hud: AdventureHud) -> void:
-	if hud != null and hud.roster_panel != null:
-		hud.roster_panel.set_selected_kind(1)
-		hud.roster_panel.refresh()
 
 func on_roster_town_selected(map_data: MapData, hud: AdventureHud, cam: MapCamera) -> bool:
 	if Game.state == null or Game.state.players.is_empty() or map_data == null:

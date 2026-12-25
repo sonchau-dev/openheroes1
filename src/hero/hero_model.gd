@@ -41,9 +41,6 @@ var temporary_morale: int = 0
 var temporary_luck: int = 0
 var temporary_morale_modifiers: Array[String] = []
 var temporary_luck_modifiers: Array[String] = []
-# Each per-battle booster records the persisted map object and the legacy
-# hero-local visit id that must be removed from that object's visited_by list.
-var battle_booster_visits: Array = []
 
 # spellbook
 var has_spellbook: bool = false
@@ -128,48 +125,41 @@ func remove_artifact(id: String) -> bool:
 			return true
 	return false
 
-## Move the beaten hero's artifacts in inventory order, stopping when the
-## winner is full (heroes.exe 0xb5987). Only the Magic Book stays (it is
-## stored separately); the Fizbin goes with the rest. An Ultimate Artifact
-## is never taken: it disappears, whoever lost it, and its id is appended to
-## `vanished` so the caller can say so. `loser_is_ai` is kept for callers;
-## the original treats both kinds of loser alike.
+## Move the beaten hero's artifacts in inventory order into the winner's free
+## slots (heroes.exe 0xb5987). Only the Magic Book stays (it is stored
+## separately); the Fizbin goes with the rest. An Ultimate Artifact is never
+## taken: it disappears, whoever lost it, and its id is appended to `vanished`
+## so the caller can say so. It still uses up the slot it was meant for.
+## `loser_is_ai` is kept for callers; the original treats both alike.
 static func capture_artifacts(winner: HeroModel, loser: HeroModel, _loser_is_ai: bool = false,
 		vanished: Array = []) -> Array[String]:
 	var captured: Array[String] = []
 	if winner == null or loser == null:
 		return captured
-	var i := 0
-	while i < loser.artifacts.size():
-		var id := String(loser.artifacts[i])
-		var canonical := ArtifactCatalog.shared().normalize(id)
-		var art_def := ArtifactCatalog.shared().get_artifact(canonical)
-		if not bool(art_def.get("ordinary", true)):
-			loser.artifacts.remove_at(i)
-			vanished.append(canonical)
-			continue
-		if canonical == "spell_book":
-			i += 1
-			continue
-		if not winner.can_add_artifact(id):
+	for slot in winner.artifact_capacity() - winner.artifacts.size():
+		if loser.artifacts.is_empty():
 			break
-		loser.artifacts.remove_at(i)
-		winner.artifacts.append(canonical)
-		captured.append(canonical)
+		var id := ArtifactCatalog.shared().normalize(String(loser.artifacts.pop_front()))
+		if _is_ultimate(id):
+			vanished.append(id)
+		else:
+			winner.artifacts.append(id)
+			captured.append(id)
+	loser.spellbook.limit(loser.effective_knowledge())
 	return captured
 
-## What capture_artifacts would take, without taking it. Ultimate Artifacts
-## are left out, as the original's capture pages skip them (heroes.exe
-## 0xc14b1).
-static func capturable_artifacts(winner: HeroModel, loser: HeroModel) -> Array[String]:
-	if winner == null or loser == null:
-		return []
-	var winner_had := winner.artifacts.duplicate()
-	var loser_had := loser.artifacts.duplicate()
-	var taken := capture_artifacts(winner, loser, true)
-	winner.artifacts = winner_had
-	loser.artifacts = loser_had
-	return taken
+static func _is_ultimate(id: String) -> bool:
+	return not bool(ArtifactCatalog.shared().get_artifact(id).get("ordinary", true))
+
+## The artifacts the victory window shows: all the beaten hero carried but
+## Ultimate Artifacts, whether or not the winner has room (heroes.exe 0xc14b1).
+func lootable_artifacts() -> Array[String]:
+	var out: Array[String] = []
+	for owned: Variant in artifacts:
+		var id := ArtifactCatalog.shared().normalize(String(owned))
+		if not _is_ultimate(id):
+			out.append(id)
+	return out
 
 func effective_attack() -> int:
 	return attack + ArtifactCatalog.shared().effect_total(artifacts, "attack", hero_class)
@@ -553,29 +543,13 @@ func add_temporary_luck_modifier(tag: String, amount: int) -> void:
 	if tag != "":
 		temporary_luck_modifiers.append(tag)
 
-## Remember which per-battle map booster must become eligible again when this
-## hero completes a battle. Runtime map object ids are non-negative; tests and
-## hand-built objects may use -1 and still receive the temporary stat.
-func record_battle_booster_visit(object_id: int, hero_id: int) -> void:
-	if object_id < 0:
-		return
-	for visit: Dictionary in battle_booster_visits:
-		if int(visit.get("object_id", -1)) == object_id \
-				and int(visit.get("hero_id", -1)) == hero_id:
-			return
-	battle_booster_visits.append({"object_id": object_id, "hero_id": hero_id})
-
-## Consume all next-battle modifiers and return the map visits whose
-## visited_by gates must be reopened. Idempotent after the first call.
-func consume_battle_modifiers() -> Array:
-	var visits := battle_booster_visits.duplicate(true)
+## The bonuses for the next battle end with it.
+func consume_battle_modifiers() -> void:
 	temporary_morale = 0
 	temporary_luck = 0
 	cowardice = 0
 	temporary_morale_modifiers.clear()
 	temporary_luck_modifiers.clear()
-	battle_booster_visits.clear()
-	return visits
 
 ## --- save/load ---
 
@@ -601,7 +575,6 @@ func to_dict() -> Dictionary:
 		"temporary_luck": temporary_luck,
 		"temporary_morale_modifiers": temporary_morale_modifiers.duplicate(),
 		"temporary_luck_modifiers": temporary_luck_modifiers.duplicate(),
-		"battle_booster_visits": battle_booster_visits.duplicate(true),
 		"has_spellbook": has_spellbook,
 		"fixed_spellbook": fixed_spellbook,
 		"spellbook": spellbook.to_dict(),
@@ -661,14 +634,6 @@ static func from_dict(d: Dictionary) -> HeroModel:
 	h.temporary_luck_modifiers = []
 	for l in d.get("temporary_luck_modifiers", []):
 		h.temporary_luck_modifiers.append(String(l))
-	h.battle_booster_visits = []
-	var visits: Variant = d.get("battle_booster_visits", [])
-	if visits is Array:
-		for visit: Variant in visits:
-			if visit is Dictionary:
-				h.record_battle_booster_visit(
-						int(visit.get("object_id", -1)),
-						int(visit.get("hero_id", -1)))
 	h.has_spellbook = bool(d.get("has_spellbook", false))
 	h.fixed_spellbook = bool(d.get("fixed_spellbook", false))
 	h.spellbook = Spellbook.from_dict(d.get("spellbook", {}))

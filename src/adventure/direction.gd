@@ -9,6 +9,12 @@ const DELTAS := {
 	N: Vector2i(0, -1), NW: Vector2i(-1, -1), W: Vector2i(-1, 0), SW: Vector2i(-1, 1),
 }
 
+## The original's neighbor order (heroes.exe data 0x1f828): N first, clockwise.
+const CLOCKWISE: Array[Vector2i] = [
+	Vector2i(0, -1), Vector2i(1, -1), Vector2i(1, 0), Vector2i(1, 1),
+	Vector2i(0, 1), Vector2i(-1, 1), Vector2i(-1, 0), Vector2i(-1, -1),
+]
+
 static func from_delta(dx: int, dy: int) -> int:
 	var s := Vector2i(signi(dx), signi(dy))
 	for d in DELTAS:

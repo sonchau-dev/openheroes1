@@ -20,6 +20,18 @@ static func rules() -> Dictionary:
 		_rules = JsonFile.read_dict(RULES_PATH)
 	return _rules
 
+## A computer kingdom's income at its level: the gold is scaled (heroes.exe
+## 0x814b0) and the better levels get free resources (0x7fba4).
+static func adjust_income(income: Dictionary, ai_level: int, day_of_week: int) -> void:
+	var table: Dictionary = rules()["level_income"]
+	income["gold"] = int(int(income["gold"]) * float(table["gold"][clampi(ai_level, 0, 4)]))
+	var free: Array = ["wood", "ore"] if ai_level >= 3 else []
+	var order: Array = table["genius_days"]
+	if ai_level >= 4 and day_of_week <= order.size():
+		free.append(order[day_of_week - 1])
+	for res: String in free:
+		income[res] = int(income.get(res, 0)) + 1
+
 ## Day-1 treasury of a computer player, as the DOS saves record it.
 static func starting_resources() -> Dictionary:
 	var out: Dictionary = {}

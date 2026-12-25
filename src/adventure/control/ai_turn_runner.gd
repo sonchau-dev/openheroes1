@@ -138,16 +138,22 @@ func spawn_ai_hero() -> void:
 ## targets run out. The hero with the most movement points left goes next (0x69cde).
 ## Always terminates (safety cap + monotone move spend).
 ## Returns true if a battle is launching (scene switch pending).
-func run_turn(ai: PlayerState) -> bool:
+## `resumed` picks the turn up after such a battle: same economy snapshot, no
+## second turn-start buy.
+func run_turn(ai: PlayerState, resumed := false) -> bool:
 	var turn_t0 := Time.get_ticks_usec()
 	var original_active := ai.active_hero
 	shown_to_human = false
-	if Game.state != null:
+	if resumed and not ai.turn_economy.is_empty():
+		_turn_economy[ai.side] = ai.turn_economy
+	elif Game.state != null:
 		AIBuyer.expire_naval_request(ai, Game.state.day)
 		_turn_economy[ai.side] = AIBuyer.economy(ai,
 				AIBuyer.income_of(ai, _map.objects if _map != null else [], Game.state.day), Game.state.day)
+		ai.turn_economy = _turn_economy[ai.side]
 	var buy_t0 := Time.get_ticks_usec()
-	castle_turn.buy(ai)
+	if not resumed:
+		castle_turn.buy(ai)
 	var buy_usec := Time.get_ticks_usec() - buy_t0
 	var heroes_run := 0
 	while true:
@@ -181,6 +187,10 @@ func run_turn(ai: PlayerState) -> bool:
 		# names its teammate, which keeps its day.
 		if best_index >= ai.heroes.size() or ai.heroes[best_index] != picked:
 			continue
+		# heroes.exe 0x6bc20: a hero whose day ends in a town buys again, also
+		# one that never left it.
+		if _map != null and _map.own_town_gate_at(picked.tile, ai.side) != null:
+			_buy(ai)
 		nodes = roster.heroes_for_side(ai.side)
 		var node: Hero = nodes[best_index] if best_index < nodes.size() else null
 		var current_mp: int = node.move_points if is_instance_valid(node) else picked.move_points
@@ -226,14 +236,15 @@ func _run_active_hero(ai: PlayerState) -> bool:
 		return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
 	var hero_name: String = ai.active().hero_name
 	# heroes.exe 0x6b38a: a hero walks a few steps (more at sea), then plans
-	# again; it remembers where it planned this turn, and planning again on
-	# one of those tiles (a town's gate aside) ends its day.
+	# again; it remembers where it planned this turn, and choosing one of those
+	# tiles as its next destination (a town's gate aside) ends its day.
 	var steps := AIPlanner.step_count(ai, ai.active())
 	var planned_at: Array[Vector2i] = []
 	var revisit_limit := int(AIPlanner.rules().get("revisit_limit", 30))
 	var grab := {}
-	var safety := 12
+	var safety := 40   # movement ends the day long before this
 	var factors := {}
+	castle_turn.troops_swapped = false
 	var hero_iterations := 0
 	while safety > 0:
 		safety -= 1
@@ -259,6 +270,10 @@ func _run_active_hero(ai: PlayerState) -> bool:
 		}
 		if factors.is_empty():
 			factors = AIPlanner.turn_factors(ai, _map, _astar, ctx)
+		# heroes.exe 0x74cb5: a castle swap turns the support factor off until
+		# the next hero is picked.
+		if castle_turn.troops_swapped:
+			factors["support"] = 1.0
 		ctx.merge(factors)
 		# Teammates block scoring as well as movement, so two of this side's
 		# heroes never pick (and end up sharing) one tile, such as the gate.
@@ -268,8 +283,6 @@ func _run_active_hero(ai: PlayerState) -> bool:
 					and _astar != null and not _astar.is_point_solid(other.tile):
 				_astar.set_point_solid(other.tile, true)
 				teammates_solid.append(other.tile)
-		# A neighbour worth taking now goes first (GOODADJ), as found before
-		# the last step or here before the first.
 		# heroes.exe 0x6a619: a hero with his whole day ahead of him on the
 		# tile his player believes holds the Ultimate Artifact digs there.
 		if hero.move_points >= hero.max_move_points and hero.tile == ai.dig_tile \
@@ -282,29 +295,20 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, 0, 0, {"tile": hero.tile, "kind": "dig_ultimate"}, 0, iter_from_tile, [hero.tile], [hero.tile])
 			_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, 0)
 			return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
-		# GOODADJ runs at sea as well (0x6b71d has no sea check).
+		# A neighbour worth taking now, found on the last walk, goes before a
+		# new plan. It runs at sea as well (0x6b71d has no sea check).
 		var plan_t0 := Time.get_ticks_usec()
 		var grab_plan: AIPlanner.Plan = null
 		var target := grab
 		grab = {}
 		if target.is_empty():
 			grab_plan = AIPlanner.make(ai, _map, _astar, ctx)
-			target = AIPlanner.adjacent_grab(grab_plan, hero.tile)
-		if target.is_empty():
-			if planned_at.has(hero.tile) and (_map == null or _map.own_town_gate_at(hero.tile, ai.side) == null):
-				for tile: Vector2i in teammates_solid:
-					if _astar != null:
-						_astar.set_point_solid(tile, false)
-				hero.move_points = 0
-				if ai.active() != null:
-					ai.active().move_points = 0
-				plan_usec = Time.get_ticks_usec() - plan_t0
-				_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, plan_usec, 0, {}, 0, iter_from_tile)
-				_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, 0)
-				return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
+			target = AIController.pick_target(ai, _map, _astar, hero.tile, ctx, grab_plan)
+			var naval_buy := bool(target.get("naval_buy", false))
+			if not target.is_empty() and _ends_day(target, hero.tile, planned_at, ai.side):
+				target = {"naval_buy": naval_buy}
 			if planned_at.size() < revisit_limit:
 				planned_at.append(hero.tile)
-			target = AIController.pick_target(ai, _map, _astar, hero.tile, ctx, grab_plan)
 		plan_usec = Time.get_ticks_usec() - plan_t0
 		for tile: Vector2i in teammates_solid:
 			if _astar != null:
@@ -313,7 +317,7 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			# 0x6b26f: the naval fallback ends with a buy, so a request it
 			# just made can be met at once.
 			_buy(ai)
-		if target.is_empty():
+		if not target.has("tile"):
 			hero.move_points = 0
 			if ai.active() != null:
 				ai.active().move_points = 0
@@ -325,7 +329,6 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			if ai.active() != null:
 				AIPlanner.forget_near(factors, ai.active().planned_dest)
 			_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, plan_usec, 0, target, 0, iter_from_tile, [hero.tile], [hero.tile])
-			# A castle arrival zeroes movement (0x6b266), so the day is over.
 			if stop or hero.move_points < 4:
 				_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, hero.move_points)
 				return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
@@ -389,7 +392,7 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, 0)
 			return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
 		var jump_from := hero.tile
-		if hero.travel_mode == &"land" and _ai_dimension_door(ai, hero, path):
+		if _ai_dimension_door(ai, hero, path):
 			# 0xa5200 shows the jump when the human sees the tile the hero leaves.
 			shown_to_human = shows_step(_fog, jump_from, jump_from)
 			var fade := hero.view_dissolve() if shown_to_human else null
@@ -404,7 +407,8 @@ func _run_active_hero(ai: PlayerState) -> bool:
 		for i in range(1, path.size()):
 			if prefix.size() > steps:
 				break
-			if i > 1 and path[i - 1] != target.tile:
+			# Every step but the last can turn aside (0x6b715), the first included.
+			if i < path.size() - 1:
 				if grab_plan == null:
 					grab_plan = AIPlanner.make(ai, _map, _astar, ctx)
 				grab = AIPlanner.adjacent_grab(grab_plan, path[i - 1])
@@ -412,16 +416,16 @@ func _run_active_hero(ai: PlayerState) -> bool:
 					break
 			var kind := TravelRules.step_kind(_map, _astar, Game.state,
 					hero.travel_mode, path[i - 1], path[i])
+			var straight_cost := Hero.step_cost(path[i - 1],
+					path[i - 1] + Vector2i.RIGHT, _map,
+					hero.travel_mode == &"sea", hero.hero_class)
 			if not TravelRules.is_walk(kind):
-				if remaining <= 0:
+				if remaining < straight_cost:
 					break
 				prefix.append(path[i])
 				transition_kind = kind
 				break
 			var raw_cost := Hero.step_cost(path[i - 1], path[i], _map,
-					hero.travel_mode == &"sea", hero.hero_class)
-			var straight_cost := Hero.step_cost(path[i - 1],
-					path[i - 1] + Vector2i.RIGHT, _map,
 					hero.travel_mode == &"sea", hero.hero_class)
 			if not Pathfinder.can_take_today(raw_cost, straight_cost, remaining):
 				break
@@ -430,6 +434,9 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			spent += charged_cost
 			remaining -= charged_cost
 			prefix.append(path[i])
+		if prefix.size() < 2 and not grab.is_empty():
+			_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, plan_usec, route_usec, target, 0, iter_from_tile, path, prefix)
+			continue
 		# Ground pickups use the same engage-style collection as the player: pay
 		# for the final step, but halt on the adjacent tile and face the object
 		# while resolving it. Previously only artifacts did this; resource piles
@@ -474,7 +481,8 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, hero.move_points)
 			return Game.pending_ai_battle or Game.pending_town_battle_side >= 0   # out of movement
 		steps_taken = maxi(0, prefix.size() - 1)
-		hero.move_points = maxi(0, hero.move_points - spent)
+		if spent > 0:
+			hero.pay_step(spent, target.tile if stop_before_target else prefix[-1])
 		if prefix.size() >= 2:
 			shown_to_human = shows_step(_fog, hero.tile, prefix[-1])
 		elif board_tile != Vector2i(-1, -1):
@@ -516,18 +524,19 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			ai.active().travel_mode = hero.travel_mode
 			ai.active().carried_boat_id = hero.carried_boat_id
 			ai.active().facing = hero.get_direction()
-		# A guard on the way attacks as soon as the hero steps next to it.
-		var zone_guard: NeutralStack = _astar.protecting_stack_at(hero.tile) \
-				if _astar != null and not stop_before_target else null
-		var met_guard := String(target.get("kind", "")) == "guard" and zone_guard == target_object
-		# A stack guarding the cell the hero stopped on attacks before the hero
-		# visits what it came for (a mine entrance beside a monster), unless a
-		# town or armed object comes first, as for a human hero (adventure_map.gd).
-		if zone_guard != null and not met_guard and not is_town_target \
-				and not (target_object != null and target_object.is_armed()):
-			target = {"tile": zone_guard.action_tile, "kind": "guard", "object": zone_guard}
-			met_guard = true
-		if stop_before_target or met_guard or hero.tile == target.tile:
+		# A monster guarding the cell he stepped onto attacks before he visits
+		# anything there (heroes.exe 0xa87b0; after a landing 0xb5f90).
+		var zone_guard: NeutralStack = _astar.protecting_stack_at(hero.tile) if _astar != null \
+				and not stop_before_target and hero.travel_mode == &"land" else null
+		var stop := false
+		if zone_guard != null:
+			stop = await _ai_resolve_arrival(ai,
+					{"tile": zone_guard.action_tile, "kind": "guard", "object": zone_guard})
+			if not stop and target_object == zone_guard:
+				if grab_plan == null:
+					grab_plan = AIPlanner.make(ai, _map, _astar, ctx)
+				target = AIPlanner.target_at(grab_plan, hero.tile)
+		if not stop and (stop_before_target or hero.tile == target.tile):
 			var is_object_visit := target.get("object") is MapObject \
 					or String(target.get("kind", "")) in ["resource", "mine", "dragon_city", "player_town", "enemy_town", "obelisk", "dig_ultimate"]
 			if is_object_visit:
@@ -536,15 +545,13 @@ func _run_active_hero(ai: PlayerState) -> bool:
 					hero.move_points = maxi(0, hero.move_points - penalty)
 					if ai.active() != null:
 						ai.active().move_points = hero.move_points
-			var stop: bool = await _ai_resolve_arrival(ai, target)
+			stop = await _ai_resolve_arrival(ai, target)
 			if ai.active() != null:
 				AIPlanner.forget_near(factors, ai.active().planned_dest)
-			_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, plan_usec, route_usec, target, steps_taken, iter_from_tile, path, prefix)
-			if stop:
-				_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, hero.move_points)
-				return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
-		else:
-			_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, plan_usec, route_usec, target, steps_taken, iter_from_tile, path, prefix)
+		_emit_iteration(ai.side, hero_name, hero_iterations, iter_t0, plan_usec, route_usec, target, steps_taken, iter_from_tile, path, prefix)
+		if stop:
+			_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, hero.move_points)
+			return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
 		if hero_for_side(ai.side) == null or hero.move_points < 4:
 			if hero != null:
 				hero.move_points = 0
@@ -558,6 +565,15 @@ func _run_active_hero(ai: PlayerState) -> bool:
 			ai.active().move_points = 0
 	_emit_hero_turn(ai.side, hero_name, hero_t0, hero_iterations, 0)
 	return Game.pending_ai_battle or Game.pending_town_battle_side >= 0
+
+## Whether the chosen destination ends the hero's day: a tile he planned from
+## earlier today that is not a town (0x6b39d..0x6b3dc), or the town he is in,
+## which leaves him no route to walk (0x6bba8).
+func _ends_day(target: Dictionary, from: Vector2i, planned_at: Array[Vector2i], side: int) -> bool:
+	var dest: Vector2i = target.get("beyond", target.get("tile", Vector2i(-1, -1)))
+	if dest == from and _map != null and _map.own_town_gate_at(dest, side) != null:
+		return true
+	return planned_at.has(dest) and not (_map != null and _map.object_at_action(dest) is TownObject)
 
 func _emit_iteration(ai_side: int, hero_name: String, iteration_idx: int,
 		iter_t0: int, plan_usec: int, route_usec: int, target: Dictionary,
@@ -671,9 +687,10 @@ func _ai_dimension_door(ai: PlayerState, hero: Hero, path: Array) -> bool:
 	var steps := 0
 	for k in range(1, path.size() - 1):
 		var t: Vector2i = path[k]
+		# The original's route ends where he boards or lands, ours goes on.
+		if _map.is_water(t) != (hero.travel_mode == &"sea"):
+			break
 		if absi(t.x - hero.tile.x) > reach or absi(t.y - hero.tile.y) > reach:
-			continue
-		if _map.is_water(t):
 			continue
 		if _astar != null and _astar.action_object_at(t) != null:
 			continue

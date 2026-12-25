@@ -17,6 +17,8 @@ const SWAPBTN := UiKit.ART + "swapbtn/"
 const PORT := UiKit.ART + "port%04d/0000.png"
 const MONS32 := UiKit.ART + "mons32/%04d.png"
 
+const HERO_SCREEN := preload("res://src/hero/hero_screen.gd")
+
 const FRAME_POS := Vector2(96, 16)
 const FRAME_SIZE := Vector2(448, 448)
 
@@ -40,11 +42,12 @@ var _artifacts_b: Array = []
 
 var _sel_row: int = -1  # 0 = A, 1 = B
 var _sel_col: int = -1
-var _sel_shift: bool = false
 var _artifact_sel_row: int = -1
 var _artifact_sel_col: int = -1
 var _feedback: String = ""
 var _split_dialog: SplitDialog = null
+var _creature_dialog: CreatureInfoDialog = null
+var _hero_view: Node2D = null
 
 var _font_big: Font
 var _font_small: Font
@@ -159,8 +162,23 @@ func _draw_portrait(row: int, hero: HeroModel, pos: Vector2) -> void:
 		port_rect.size = Vector2(101, 93)
 		port_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		port_rect.stretch_mode = TextureRect.STRETCH_KEEP
-		port_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		port_rect.gui_input.connect(func(event: InputEvent) -> void:
+			if event is InputEventMouseButton and event.pressed \
+					and event.button_index == MOUSE_BUTTON_LEFT:
+				_open_hero(hero))
 		_content.add_child(port_rect)
+
+## A portrait opens the hero, view only (0xaa555, 0xaa5c7).
+func _open_hero(hero: HeroModel) -> void:
+	if _hero_view != null:
+		return
+	_clear_selection()
+	_artifact_sel_row = -1
+	_artifact_sel_col = -1
+	_commit()
+	_hero_view = HERO_SCREEN.open_preview(self, hero)
+	_hero_view.closed.connect(func() -> void: _hero_view = null)
+	_redraw()
 
 func _get_stat(hero: HeroModel, idx: int) -> int:
 	match idx:
@@ -276,88 +294,76 @@ func _draw_artifact_slots(row: int, slots: Array) -> void:
 		if _artifact_sel_row == row and _artifact_sel_col == i:
 			_draw_selection_frame(pos)
 
+## The first click picks a stack. A second click on it opens its window, with
+## Dismiss unless it is the hero's only stack; one on another slot moves,
+## combines or swaps, and with Shift held splits onto an empty slot or the same
+## creature of the other hero (heroes.exe 0xaa9d1..0xaab22).
 func _on_slot_pressed(row: int, col: int, shift_pressed: bool = false) -> void:
-	if _split_dialog != null:
+	if _split_dialog != null or _creature_dialog != null:
 		return
 	_feedback = ""
+	_artifact_sel_row = -1
+	_artifact_sel_col = -1
+	var dst_slots := _slots_a if row == 0 else _slots_b
 	if _sel_row < 0:
-		var slots = _slots_a if row == 0 else _slots_b
-		if slots[col] != null:
+		if dst_slots[col] != null:
 			_sel_row = row
 			_sel_col = col
-			_sel_shift = shift_pressed or Input.is_key_pressed(KEY_SHIFT)
-			_redraw()
 	elif _sel_row == row and _sel_col == col:
-		_sel_row = -1
-		_sel_col = -1
-		_sel_shift = false
-		_redraw()
+		_open_creature_dialog(row, col)
+		_clear_selection()
 	else:
-		var is_shift: bool = shift_pressed or _sel_shift or Input.is_key_pressed(KEY_SHIFT)
-		_sel_shift = false
 		var src_slots := _slots_a if _sel_row == 0 else _slots_b
-		var dst_slots := _slots_a if row == 0 else _slots_b
-		var src_val = src_slots[_sel_col]
-		var dst_val = dst_slots[col]
+		var src: Dictionary = src_slots[_sel_col]
+		var dst: Variant = dst_slots[col]
+		if (shift_pressed or Input.is_key_pressed(KEY_SHIFT)) and _sel_row != row \
+				and (dst == null or dst["unit"] == src["unit"]):
+			var from := _hero_a if _sel_row == 0 else _hero_b
+			var to := _hero_b if _sel_row == 0 else _hero_a
+			_open_split_dialog(String(src["unit"]), from.hero_name, to.hero_name,
+					int(src["count"]), _sel_row, _sel_col, row, col)
+			return
+		# A hero can't give away his last troop; refused without a word.
+		apply_move(src_slots, _sel_col, dst_slots, col)
+		_clear_selection()
+	_redraw()
 
-		if is_shift and _sel_row != row and src_val != null and int(src_val.get("count", 0)) > 1:
-			var src_unit := String(src_val["unit"])
-			var target_col := -1
-			for i in dst_slots.size():
-				if dst_slots[i] != null and String(dst_slots[i]["unit"]) == src_unit:
-					target_col = i
-					break
-			if target_col >= 0 or dst_val == null:
-				var other_units := 0
-				for i in src_slots.size():
-					if i != _sel_col and src_slots[i] != null:
-						other_units += int(src_slots[i]["count"])
-				var src_count := int(src_val["count"])
-				var max_move := src_count if other_units > 0 else (src_count - 1)
-				if max_move >= 1:
-					var hero_from := _hero_a if _sel_row == 0 else _hero_b
-					var hero_to := _hero_b if _sel_row == 0 else _hero_a
-					var chosen_dst := target_col if target_col >= 0 else col
-					_open_split_dialog(src_unit, hero_from.hero_name, hero_to.hero_name, max_move, _sel_row, _sel_col, row, chosen_dst)
-					return
-				else:
-					# heroes.exe's swapwin has no text for this; it just refuses.
-					_sel_row = -1
-					_sel_col = -1
-					_redraw()
-					return
+func _clear_selection() -> void:
+	_sel_row = -1
+	_sel_col = -1
 
-		# Attempt exchange / move
-		if apply_move(src_slots, _sel_col, dst_slots, col):
-			_sel_row = -1
-			_sel_col = -1
-			_redraw()
-		else:
-			# A hero can't give away his last troop; refused without a word.
-			_sel_row = -1
-			_sel_col = -1
-			_redraw()
+## `hold` is the right-click popup, with no buttons (0xaa943).
+func _open_creature_dialog(row: int, col: int, hold := false) -> void:
+	var hero := _hero_a if row == 0 else _hero_b
+	var slots := _slots_a if row == 0 else _slots_b
+	var stacks := slots.filter(func(s: Variant) -> bool: return s != null).size()
+	var dlg := CreatureInfoDialog.new()
+	add_child(dlg)
+	_creature_dialog = dlg
+	dlg.setup_slot(String(slots[col]["unit"]), int(slots[col]["count"]),
+			hero.total_morale(), hero.effective_luck(), hero.effective_attack(),
+			hero.effective_defense(), stacks > 1, Vector2(119, 20), hold)
+	dlg.dismissed.connect(func() -> void:
+		slots[col] = null
+		_redraw())
+	dlg.closed.connect(func() -> void: _creature_dialog = null)
 
-func _open_split_dialog(unit: String, from_name: String, to_name: String, max_move: int,
+func _open_split_dialog(unit: String, from_name: String, to_name: String, count: int,
 		s_row: int, s_col: int, d_row: int, d_col: int) -> void:
 	if _split_dialog != null:
 		return
 	var dlg := SplitDialog.new()
 	add_child(dlg)
 	_split_dialog = dlg
-	dlg.open(unit, from_name, to_name, 1, max_move)
+	dlg.open(unit, from_name, to_name, count)
 	dlg.confirmed.connect(func(qty: int):
 		var src_slots := _slots_a if s_row == 0 else _slots_b
 		var dst_slots := _slots_a if d_row == 0 else _slots_b
 		apply_split(src_slots, s_col, dst_slots, d_col, qty)
-		_sel_row = -1
-		_sel_col = -1
-		_redraw()
 	)
 	dlg.closed.connect(func():
 		_split_dialog = null
-		_sel_row = -1
-		_sel_col = -1
+		_clear_selection()
 		_redraw()
 	)
 
@@ -366,6 +372,7 @@ const UNTRADABLE := "This item can't be traded."
 
 func _on_artifact_pressed(row: int, col: int) -> void:
 	_feedback = ""
+	_clear_selection()
 	var slots := _artifacts_a if row == 0 else _artifacts_b
 	# Clicking a Magic Book or Fizbin refuses at once (heroes.exe 0xaa6ac).
 	if slots[col] != null and not ArtifactCatalog.shared().is_transferable(String(slots[col])):
@@ -384,6 +391,11 @@ func _on_artifact_pressed(row: int, col: int) -> void:
 	var source := _artifacts_a if _artifact_sel_row == 0 else _artifacts_b
 	var error := apply_artifact_move(source, _artifact_sel_col, slots, col)
 	if error == "":
+		# Both artifacts are off their heroes before either is on again
+		# (heroes.exe 0xaafa5..0xab05e), so a Knowledge artifact costs spell
+		# charges even when it only changes slots.
+		_store_artifacts([Vector2i(_artifact_sel_row, _artifact_sel_col), Vector2i(row, col)])
+		_store_artifacts()
 		_artifact_sel_row = -1
 		_artifact_sel_col = -1
 	else:
@@ -425,66 +437,40 @@ static func apply_artifact_move(source: Array, source_index: int,
 		source[source_index] = destination_id
 	return ""
 
+## Moves, combines or swaps a stack (heroes.exe 0xab06c). Between two armies the
+## same creature always ends up in one stack, on either side; within one army
+## the two slots just change places.
 static func apply_move(a_slots: Array, ai: int, b_slots: Array, bi: int) -> bool:
-	if ai < 0 or ai >= a_slots.size() or bi < 0 or bi >= b_slots.size():
+	if ai < 0 or ai >= a_slots.size() or bi < 0 or bi >= b_slots.size() \
+			or a_slots[ai] == null:
 		return false
-	var src_val = a_slots[ai]
-	if src_val == null:
-		return false
-	# heroes.exe 0xb8b90/0xba614: if the other army already holds this creature,
-	# any slot clicked there combines into that stack.
+	var src: Dictionary = a_slots[ai]
+	var dst: Variant = b_slots[bi]
 	if not is_same(a_slots, b_slots):
-		for i in b_slots.size():
-			if b_slots[i] != null and b_slots[i]["unit"] == src_val["unit"]:
-				bi = i
-				break
-
-	var dst_val = b_slots[bi]
-
-	# Simulate move/merge
-	var a_temp := a_slots.duplicate()
-	var b_temp := b_slots.duplicate()
-
-	if dst_val == null:
-		# Move
-		b_temp[bi] = src_val
-		a_temp[ai] = null
-	elif dst_val["unit"] == src_val["unit"]:
-		# Merge
-		b_temp[bi] = {"unit": dst_val["unit"], "count": dst_val["count"] + src_val["count"]}
-		a_temp[ai] = null
-	else:
-		# Swap
-		b_temp[bi] = src_val
-		a_temp[ai] = dst_val
-
-	# Check if either simulated army is empty
-	var a_empty := true
-	for s in a_temp:
-		if s != null and int(s["count"]) > 0:
-			a_empty = false
-			break
-	var b_empty := true
-	for s in b_temp:
-		if s != null and int(s["count"]) > 0:
-			b_empty = false
-			break
-
-	if not is_same(a_slots, b_slots) and (a_empty or b_empty):
-		return false # Blocked! One army would end up empty.
-
-	# Commit the simulated change
-	if dst_val == null:
-		b_slots[bi] = src_val
-		a_slots[ai] = null
-	elif dst_val["unit"] == src_val["unit"]:
-		b_slots[bi] = {"unit": dst_val["unit"], "count": dst_val["count"] + src_val["count"]}
-		a_slots[ai] = null
-	else:
-		a_slots[ai] = dst_val
-		b_slots[bi] = src_val
-
+		var same := _slot_of(b_slots, src["unit"])
+		var others := a_slots.filter(func(s: Variant) -> bool: return s != null).size() - 1
+		if others == 0 and (dst == null or same >= 0):
+			return false # A hero keeps his last stack.
+		if same >= 0:
+			b_slots[same] = _stack(src["unit"], b_slots[same]["count"] + src["count"])
+			a_slots[ai] = null
+			return true
+		var ours := _slot_of(a_slots, dst["unit"]) if dst != null else -1
+		if ours >= 0:
+			a_slots[ours] = _stack(dst["unit"], a_slots[ours]["count"] + dst["count"])
+			dst = null
+	b_slots[bi] = src
+	a_slots[ai] = dst
 	return true
+
+static func _slot_of(slots: Array, unit: String) -> int:
+	for i in slots.size():
+		if slots[i] != null and slots[i]["unit"] == unit:
+			return i
+	return -1
+
+static func _stack(unit: String, count: int) -> Dictionary:
+	return {"unit": unit, "count": count}
 
 static func apply_split(a_slots: Array, ai: int, b_slots: Array, bi: int, count: int) -> bool:
 	if a_slots == b_slots:
@@ -540,28 +526,48 @@ static func apply_split(a_slots: Array, ai: int, b_slots: Array, bi: int, count:
 func _on_ok_pressed() -> void:
 	if _split_dialog != null:
 		return
-	# Sync back to ArmyData
+	_commit()
+	queue_free()
+
+## The window works on copies; this writes them back to the two heroes.
+func _commit() -> void:
 	if _hero_a != null and _hero_a.army != null:
 		_hero_a.army.set_columns(_slots_a)
 	if _hero_b != null and _hero_b.army != null:
 		_hero_b.army.set_columns(_slots_b)
+	_store_artifacts()
 
-	if _hero_a != null:
-		_hero_a.artifacts = _artifacts_a.filter(func(id): return id != null and String(id) != "spell_book")
-	if _hero_b != null:
-		_hero_b.artifacts = _artifacts_b.filter(func(id): return id != null and String(id) != "spell_book")
+## The slots as they stand, given to the heroes; `off` lists (row, column) slots
+## to leave out.
+func _store_artifacts(off: Array[Vector2i] = []) -> void:
+	for row in 2:
+		var hero := _hero_a if row == 0 else _hero_b
+		if hero == null:
+			continue
+		var slots := _artifacts_a if row == 0 else _artifacts_b
+		hero.artifacts = []
+		for col in slots.size():
+			if slots[col] != null and String(slots[col]) != "spell_book" \
+					and not off.has(Vector2i(row, col)):
+				hero.artifacts.append(slots[col])
+		hero.spellbook.limit(hero.effective_knowledge())
 
-	queue_free()
-
-## Right-clicking an artifact shows its info as a hold popup (heroes.exe
-## 0xaa6f9, 0xaa87e). Handled here because the slot buttons stop GUI input.
+## Right-clicking an artifact or a stack shows it as a hold popup (heroes.exe
+## 0xaa6f9, 0xaa87e, 0xaa943). Handled here because the slot buttons stop GUI input.
 func _input(event: InputEvent) -> void:
-	if _split_dialog != null or not (event is InputEventMouseButton):
+	if _split_dialog != null or _creature_dialog != null or _hero_view != null \
+			or not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
 	if not mb.pressed or mb.button_index != MOUSE_BUTTON_RIGHT:
 		return
 	for row in 2:
+		var army := _slots_a if row == 0 else _slots_b
+		for col in army.size():
+			if army[col] != null and army_slot_rect(row, col).has_point(mb.position):
+				_open_creature_dialog(row, col, true)
+				get_viewport().set_input_as_handled()
+				return
 		var slots := _artifacts_a if row == 0 else _artifacts_b
 		for i in slots.size():
 			if slots[i] != null and artifact_slot_rect(row, i).has_point(mb.position):
@@ -570,7 +576,7 @@ func _input(event: InputEvent) -> void:
 				return
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _split_dialog != null:
+	if _split_dialog != null or _creature_dialog != null or _hero_view != null:
 		return
 	if event is InputEventKey and event.pressed:
 		var key_event := event as InputEventKey

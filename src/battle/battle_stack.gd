@@ -5,6 +5,11 @@ extends RefCounted
 
 const CreatureCatalogScript := preload("res://src/battle/creature_catalog.gd")
 
+const DAMAGE_MODES := {"bless": 1, "curse": -1, "blind": -1, "paralyze": -1}
+## heroes.exe 0x915d8 rolls damage at random again only when one of these
+## ends, so Paralyze's lowest damage outlives it until one of them has.
+const RESETS_DAMAGE := ["haste", "slow", "blind", "bless", "curse"]
+
 var unit: String = ""
 var side: int = 0           # 0 = attacker, 1 = defender
 var hex: Vector2i = Vector2i.ZERO
@@ -42,7 +47,7 @@ var turn_spent: bool = false
 var count_initial: int = 0
 var active_effect: Dictionary = {}   # {} or {"id": String, "rounds": int} — single
                                       # slot: HOMM1 allows one duration spell per stack
-var eternal_curse: bool = false      # Paralyze side effect (KB spells.md 5.4)
+var damage_mode := 0                 # each creature rolls: 1 highest, -1 lowest, 0 random
 var undead: bool = false
 var magic_immune: bool = false
 var mind_immune: bool = false
@@ -123,6 +128,12 @@ func cells_at(h: Vector2i) -> Array:
 		return [h]
 	return [h, h + Vector2i(body_dx(), 0)]
 
+## Where the stack's anchor goes when it is sent to `cell`, best first: a wide
+## stack puts its rear cell there, or its front cell when that does not fit
+## (heroes.exe 0xad790 for walkers, 0xc79ec for flyers and Teleport).
+func anchors_for(cell: Vector2i) -> Array:
+	return [cell, cell - Vector2i(body_dx(), 0)] if wide else [cell]
+
 func occupies(c: Vector2i) -> bool:
 	return c in cells()
 
@@ -139,9 +150,13 @@ func has_effect(id: String) -> bool:
 	return active_effect.get("id", "") == id
 
 func apply_spell_effect(id: String, rounds: int) -> void:
+	clear_effect()
 	active_effect = {"id": id, "rounds": rounds}
+	damage_mode = DAMAGE_MODES.get(id, damage_mode)
 
 func clear_effect() -> void:
+	if active_effect.get("id", "") in RESETS_DAMAGE:
+		damage_mode = 0
 	active_effect = {}
 
 ## haste/slow override the stack's base speed for turn order and movement.
@@ -156,7 +171,7 @@ func effective_speed() -> int:
 func can_act() -> bool:
 	return not (has_effect("blind") or has_effect("paralyze") or turn_spent)
 
-## False if already retaliated this round, or paralyzed (blind may still retaliate).
+## False if already retaliated this round, or paralyzed (heroes.exe 0x9026e).
 func can_retaliate() -> bool:
 	return (infinite_retaliation or not has_retaliated) and not has_effect("paralyze")
 
@@ -171,6 +186,8 @@ func total_hp() -> int:
 	return (count - 1) * hp_max + hp_current
 
 ## Apply `dmg` to the stack's HP pool; returns the number of creatures killed.
+## Damage ends Blind and Paralyze at the cost of the turn, and Paralyze also
+## costs the retaliation (heroes.exe 0x90db4).
 func apply_damage(dmg: int) -> int:
 	var old := count
 	var pool := total_hp() - dmg
@@ -182,5 +199,7 @@ func apply_damage(dmg: int) -> int:
 	hp_current = pool - (new_count - 1) * hp_max
 	count = new_count
 	if dmg > 0 and (has_effect("blind") or has_effect("paralyze")):
-		clear_effect()  # eternal_curse intentionally survives (KB spells.md 5.4)
+		turn_spent = true
+		has_retaliated = has_retaliated or has_effect("paralyze")
+		clear_effect()
 	return old - new_count

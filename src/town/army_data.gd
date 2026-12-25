@@ -24,6 +24,14 @@ func add(unit: String, n: int, merge: bool = true) -> bool:
 	slots.append(slot)
 	return true
 
+## The computer's version of a join (heroes.exe 0x83b24): the newcomers take
+## column `col` from the stack in it, or join as usual when `col` is -1.
+func give(unit: String, n: int, col: int) -> void:
+	if col < 0:
+		add(unit, n)
+	else:
+		slots[resolved_columns().find(col)] = {"unit": unit, "count": n, "col": col}
+
 ## The lowest column no stack has claimed yet. A stack that joins an army takes
 ## the slot a dead stack left behind, so the join fills the gap the hero screen
 ## shows instead of piling onto a row that is already taken (KB battlefield.md

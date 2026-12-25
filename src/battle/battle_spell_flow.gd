@@ -172,7 +172,7 @@ func handle_spell_click(hex: Vector2i) -> void:
 				pending_spell_stack = s
 				status_changed.emit(BattleTextScript.TELEPORT_PROMPT)
 			return
-		var teleport_target := {"stack": pending_spell_stack, "dest": hex}
+		var teleport_target := _teleport_target(hex)
 		if SpellCast.target_is_valid(state, side, pending_spell, teleport_target):
 			fire_pending_spell(teleport_target)
 		return
@@ -192,7 +192,7 @@ func spell_target_from_click(hex: Vector2i):
 			return null
 		_:
 			var s := state.stack_at(hex)
-			return s if SpellCast.target_is_valid(
+			return s if SpellCast.can_aim(
 					state, side, pending_spell, s) else null
 
 ## Legal hover target for the current stage of a pending spell.
@@ -205,9 +205,12 @@ func spell_target_is_valid(hex: Vector2i) -> bool:
 		if pending_spell_stack == null:
 			return state.stack_at(hex) in SpellCast.valid_targets(
 					state, side, pending_spell)
-		return SpellCast.target_is_valid(state, side, pending_spell,
-				{"stack": pending_spell_stack, "dest": hex})
+		return SpellCast.target_is_valid(state, side, pending_spell, _teleport_target(hex))
 	return spell_target_from_click(hex) != null
+
+func _teleport_target(hex: Vector2i) -> Dictionary:
+	return {"stack": pending_spell_stack,
+			"dest": SpellCast.teleport_anchor(state, pending_spell_stack, hex)}
 
 ## DOS bar text while aiming: "Cast Turn Undead on ghost" over a legal target,
 ## "Teleport Here" or "Invalid Teleport Destination" once a stack is picked for

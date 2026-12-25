@@ -7,10 +7,8 @@ extends RefCounted
 ## applying the Attack/Defense coefficient. Bless/Curse pin every individual
 ## roll and therefore consume no damage RNG values.
 static func roll_base_damage(stack: BattleStack, rng: RandomNumberGenerator) -> int:
-	if stack.has_effect("bless"):
-		return stack.count * stack.damage_max
-	if stack.has_effect("curse") or stack.eternal_curse:
-		return stack.count * stack.damage_min
+	if stack.damage_mode != 0:
+		return stack.count * (stack.damage_max if stack.damage_mode > 0 else stack.damage_min)
 	var total := 0
 	for _i in stack.count:
 		total += rng.randi_range(stack.damage_min, stack.damage_max)

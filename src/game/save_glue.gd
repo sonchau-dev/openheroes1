@@ -156,12 +156,6 @@ func _migrate_visit_ids_v7() -> void:
 			saved.erase("visited_by")
 		else:
 			saved["visited_by"] = visits
-	for player: PlayerState in g.state.players:
-		for hero: HeroModel in player.heroes:
-			for visit: Dictionary in hero.battle_booster_visits:
-				var key := int(visit.get("hero_id", -1))
-				if by_slot.has(key):
-					visit["hero_id"] = int(by_slot[key])
 
 ## Read + validate slot, rebuild state, enter the adventure map.
 func load_game(slot: String, dir: String = SaveGame.SAVE_DIR) -> String:
@@ -174,10 +168,10 @@ func load_game(slot: String, dir: String = SaveGame.SAVE_DIR) -> String:
 	load_from_envelope(env)
 	g.game_name = String(env.get("save_name", slot))
 	if g.game_mode == &"campaign" and _campaign_mission_needs_start(g.campaign, g.selected_map_path):
-		# A won mission advances the campaign and writes SCENWNnn before the next
-		# map has been generated, so the save still names the map just won. Start
-		# the mission the campaign now points at; playing the stale map with the
-		# next mission's objective would make the campaign unwinnable.
+		# The original builds the next mission before it writes SCENWNnn, so the
+		# save holds that map. Ours is written first and still names the map just
+		# won, so build the mission the campaign now points at from its saved
+		# seed: the same map on every load, as in the original.
 		var restart_err: String = g.restart_campaign_mission()
 		if restart_err != "":
 			return restart_err

@@ -6,11 +6,18 @@ extends MapObject
 var town_type: int = 0
 ## Immutable source owner used when setup remaps authored seats to runtime sides.
 var authored_owner: int = -2
+## The town's number in a native map's town table, -1 elsewhere. 0 to 3 are the
+## start castles, and a kingdom's first town is its lowest slot.
+var slot: int = -1
+## What the map's author set for the town (heroes.exe 0x7aa61): {"buildings":
+## [ids], "dwellings": [tiers], "guild": level}. Empty: rolled at the start.
+var custom: Dictionary = {}
 var garrison: ArmyData = null
-## The buildings a neutral town holds from the start, rolled with its
-## garrison. The siege estimate counts them in the tower (heroes.exe 0x73d34
-## reads the town record's built flags) and a capture keeps them.
-var neutral_built: Array = []
+## The town itself while nobody owns it: its buildings, creatures for hire and
+## guild spells. It grows every week like any other (heroes.exe 0x7fcfe), the
+## siege estimate reads its buildings (0x73d34) and whoever takes it gets it as
+## it is.
+var neutral_town: TownModel = null
 
 const FACTION_LEVEL_UNITS := [
 	["peasant", "archer", "pikeman", "swordsman"],   # 0: Knight
@@ -74,13 +81,20 @@ static func replenish_neutral_garrison(tw: TownObject, rng: RandomNumberGenerato
 	tw.garrison.add(unit_name, count, true)
 	tw.params["army"] = tw.garrison
 
-## A town model with the neutral town's buildings, for the siege estimate.
-func neutral_model() -> TownModel:
+## A new town model with this town's start buildings: the author's, or the usual
+## dwellings when the author set none. `second_chance` is the chance of the
+## level-2 dwelling, `computer` whether a computer kingdom starts here.
+func start_model(rng: RandomNumberGenerator, second_chance: float, computer := false) -> TownModel:
 	var model := TownModel.new()
 	model.object_id = id
+	model.town_name = String(params.get("name", ""))
 	model.setup(0, {}, ArmyData.new(), town_type)
-	model.set_start_dwellings(neutral_built)
+	if custom.is_empty():
+		model.set_start_dwellings(TownModel.start_dwellings(model.faction, rng, second_chance))
+	else:
+		model.set_custom_buildings(custom)
 	model.has_castle = bool(params.get("has_castle", true))
+	model.roll_guild(rng, computer)
 	return model
 
 func save_state() -> Dictionary:
@@ -91,8 +105,10 @@ func save_state() -> Dictionary:
 		d["name"] = params["name"]
 	if garrison != null and not garrison.is_empty():
 		d["garrison"] = garrison.to_dict()
-	if owner < 0 and not neutral_built.is_empty():
-		d["neutral_built"] = neutral_built
+	if owner < 0 and neutral_town != null:
+		d["neutral_town"] = neutral_town.to_dict()
+	# Only a run changes this: an unused start castle loses its walls.
+	d["has_castle"] = bool(params.get("has_castle", true))
 	return d
 
 func apply_state(s: Dictionary) -> void:
@@ -107,13 +123,26 @@ func apply_state(s: Dictionary) -> void:
 	elif owner >= 0:
 		garrison = null
 		params.erase("army")
-	if s.has("neutral_built") and s["neutral_built"] is Array:
-		neutral_built = (s["neutral_built"] as Array).duplicate()
+	if s.has("has_castle"):
+		params["has_castle"] = bool(s["has_castle"])
+	if s.get("neutral_town", null) is Dictionary:
+		neutral_town = TownModel.from_dict(s["neutral_town"])
+	elif s.get("neutral_built", null) is Array and neutral_town == null:
+		# A save from before 2026-12-24 kept the dwelling names only.
+		neutral_town = TownModel.new()
+		neutral_town.object_id = id
+		neutral_town.setup(0, {}, ArmyData.new(), town_type)
+		neutral_town.set_start_dwellings(s["neutral_built"])
+		neutral_town.has_castle = bool(params.get("has_castle", true))
 
 func to_spec() -> Dictionary:
 	var d := super.to_spec()
 	d["town_type"] = town_type
 	d["owner"] = owner
+	if slot >= 0:
+		d["slot"] = slot
+	if not custom.is_empty():
+		d["custom"] = custom.duplicate(true)
 	if garrison != null and not garrison.is_empty():
 		d["army"] = MapObject.army_rows(garrison)
 	return d

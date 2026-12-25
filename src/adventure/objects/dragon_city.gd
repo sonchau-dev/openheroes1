@@ -22,6 +22,18 @@ func _init() -> void:
 func is_armed() -> bool:
 	return guard != null and not guard.is_empty()
 
+## How many dragons a human meets, five to a row: 20 in the last campaign mission
+## (heroes.exe 0xb2a9f). A computer always meets the five of `guard` (0xb60cf).
+var attack_dragons: int = 5
+
+## Fresh dragons for every attack, whoever holds the city.
+func defenders() -> ArmyData:
+	if attack_dragons == 5:
+		return ArmyData.from_dict(guard.to_dict())
+	var army := ArmyData.new()
+	army.add("dragon", attack_dragons)
+	return army
+
 ## Gold added per end-of-day while owned (authentic: note's flat 1000/day).
 func daily_yield() -> Dictionary:
 	return {"gold": 1000}

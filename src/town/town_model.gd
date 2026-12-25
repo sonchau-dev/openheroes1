@@ -237,23 +237,37 @@ func buy_boat(player: PlayerState, state: GameState) -> BoatState:
 		return null
 	return boat
 
-## Authentic HOMM1 start (KB castles.md 8.3): castle + level-1 dwelling, plus
-## the level-2 dwelling at 30% (human) / 51% (AI). Rebuilds availability from
-## the built dwellings (one week's stock each). Call AFTER setup().
-func init_start_buildings(rng: RandomNumberGenerator, is_ai: bool) -> void:
-	set_start_dwellings(start_dwellings(faction, rng, is_ai))
+## The chance that a town the map's author left alone starts with its level-2
+## dwelling (KB castles.md 8.3). heroes.exe rolls 30% every time it sets a town
+## up (0x82894): once for a town with a fixed type, again when it draws a random
+## town's type (0x82885), and again for the kingdom that starts there (0x7b8fe),
+## where a computer's roll is 51%.
+const SECOND_DWELLING := {"fixed": 0.30, "random": 0.51, "human": 0.51, "computer": 0.657}
 
-## KB castles.md: an unconfigured town starts with its level-1 dwelling, and
-## its level-2 dwelling 30% of the time for a human player's, 51% otherwise.
-static func start_dwellings(faction_id: String, rng: RandomNumberGenerator, is_ai: bool) -> Array:
+## Back to the start buildings of a town of this faction (KB castles.md 8.3), with
+## one week's creatures each. Call after setup().
+func init_start_buildings(rng: RandomNumberGenerator, is_ai: bool) -> void:
+	set_start_dwellings(start_dwellings(faction, rng,
+			SECOND_DWELLING["computer" if is_ai else "human"]))
+
+static func start_dwellings(faction_id: String, rng: RandomNumberGenerator,
+		second_chance: float) -> Array:
 	var dwellings := BuildingCatalog.dwelling_ids(faction_id)
 	if dwellings.is_empty():
 		return []
 	var out: Array = [dwellings[0]]
-	if rng.randf() < (0.51 if is_ai else 0.30):
-		if dwellings.size() > 1:
-			out.append(dwellings[1])
+	if rng.randf() < second_chance and dwellings.size() > 1:
+		out.append(dwellings[1])
 	return out
+
+## The buildings a map's author gave the town (TownObject.custom).
+func set_custom_buildings(custom: Dictionary) -> void:
+	var dwellings := BuildingCatalog.dwelling_ids(faction)
+	var ids: Array = (custom.get("buildings", []) as Array).duplicate()
+	for tier: Variant in custom.get("dwellings", []):
+		ids.append(dwellings[int(tier) - 1])
+	set_start_dwellings(ids)
+	mage_guild_level = int(custom.get("guild", 0))
 
 func set_start_dwellings(ids: Array) -> void:
 	built = {"castle": true}
@@ -268,16 +282,15 @@ func set_start_dwellings(ids: Array) -> void:
 ## Roll the guild's spell pool once (per KB spells.md 5.3). Levels are always
 ## rolled regardless of how many guild levels are actually built; teach only
 ## reveals up to mage_guild_level.
-func roll_guild(rng: RandomNumberGenerator) -> void:
+func roll_guild(rng: RandomNumberGenerator, computer := false) -> void:
 	guild_spells = []
 	for lvl in 4:
-		guild_spells.append(SpellData.roll_guild_spells(lvl + 1, GUILD_SLOTS[lvl], rng))
+		guild_spells.append(SpellData.roll_guild_spells(lvl + 1, GUILD_SLOTS[lvl], rng, computer))
 
-## Hero must own a spellbook (KB objects.md/heroes.md). Learning also refreshes
-## every book spell to current Knowledge (KB spells.md 5.4 replenish rule).
-## Replenishment requires an actually-built guild (mage_guild_level >= 1) —
-## guild_spells is rolled at game start regardless of construction, so an
-## unbuilt guild must not teach or refresh anything (KB spells.md 5.4).
+## Hero must own a spellbook (KB objects.md/heroes.md). Every spell of the built
+## levels goes to full charges, new or known; the book's other spells keep
+## theirs (heroes.exe 0xc91b0, KB spells.md 5.4). guild_spells is rolled at game
+## start regardless of construction, so an unbuilt guild must not teach.
 func teach_visiting_hero(hero: HeroModel) -> void:
 	if mage_guild_level <= 0:
 		return
@@ -286,7 +299,6 @@ func teach_visiting_hero(hero: HeroModel) -> void:
 	for lvl in mage_guild_level:
 		for id in guild_spells[lvl]:
 			hero.spellbook.learn(id, hero.effective_knowledge())
-	hero.spellbook.refresh_all(hero.effective_knowledge())
 
 ## --- save/load ---
 ## Mage Guild is level-keyed (mage_guild_level), matching the class comment up top:

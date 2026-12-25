@@ -7,20 +7,20 @@ func visit(obj: MapObject, ctx: VisitContext = null) -> VisitResult:
 	if dw == null:
 		return r
 	var paid := dw.cost > 0 or not dw.cost_resources.is_empty() or dw.unit in ["rogue", "nomad", "genie"]
-	# heroes.exe (0xb53db) tells of an empty free dwelling before it looks at
-	# the hero's army, so an empty hut never reports full ranks.
-	if not paid and dw.available <= 0:
+	if paid:
+		if ctx != null and ctx.hero_model != null and ctx.hero_model.army != null \
+				and not ctx.hero_model.army.can_add(dw.unit):
+			r.message = Dwelling.RANKS_FULL
+			r.show_dialog = true
+		else:
+			r.recruit_dwelling = dw
+		return r
+	if dw.available <= 0:
 		r.message = empty_message(dw)
 		r.show_dialog = true
 		return r
-	if ctx != null and ctx.hero_model != null and ctx.hero_model.army != null:
-		if not ctx.hero_model.army.can_add(dw.unit):
-			r.message = "You are unable to recruit at this time, your ranks are full."
-			r.show_dialog = true
-			return r
-	if paid:
-		r.recruit_dwelling = dw
-		return r
+	# heroes.exe (0xb53db) asks first and looks for room in the army only after
+	# a Yes; the resolver says so then.
 	r.free_dwelling = dw
 	r.join_unit = dw.unit
 	r.join_count = dw.available

@@ -28,6 +28,10 @@ func setup(root: Node2D, map: MapData, hero_fn: Callable, army_fn: Callable,
 ## KEY_C: open the map spellbook for the player's hero (has_spellbook guard).
 func open_spellbook() -> void:
 	var hero_model := Game.ensure_player_hero(_army_fn.call())
+	# heroes.exe 0x96345: the view returns to the hero first, so Dimension Door
+	# only ever reaches the cells around him.
+	if _root.has_method("follow_hero"):
+		_root.follow_hero()
 	var has_map_spells := false
 	if hero_model.has_spellbook and hero_model.spellbook != null:
 		for spell_id in hero_model.spellbook.spells.keys():
@@ -54,6 +58,13 @@ func cast(id: String) -> void:
 		if current_mp == 0:
 			MapDialogs.info(_root, {"lines": ["Your hero is too tired to cast this spell today.  Try again tomorrow."]})
 			return
+		# heroes.exe 0x968c6 spends the movement before the spell is tried, so a
+		# failed Town Gate or a cancelled Dimension Door still costs it.
+		if hero_node != null:
+			hero_node.move_points = maxi(0, hero_node.move_points - 12)
+		hero_model.move_points = maxi(0, hero_model.move_points - 12)
+		if _root.has_method("_update_ui"):
+			_root._update_ui()
 
 	var occupied: Array = []
 	if _root != null and _root.has_method("occupied_hero_tiles"):
@@ -73,8 +84,7 @@ func cast(id: String) -> void:
 		"map": _map,
 		"fog": fog,
 		"occupied_tiles": occupied,
-		"friendly_towns": _friendly_towns(false),
-		"owned_towns": _friendly_towns(true),
+		"owned_towns": _owned_town_tiles(),
 		"state": Game.state,
 		"side": Game.state.active_player_side if Game.state != null else 0,
 	}
@@ -90,12 +100,9 @@ func cast(id: String) -> void:
 					r.category, fog, hero_node)
 		"teleport":
 			_teleport_fn.call(r.dest)
-		"pick_town":
-			MapDialogs.town_picker(_root, r.towns, _teleport_fn)
 		"summon_boat":
 			var boat := Game.state.boat_by_id(int(r.boat_id)) if Game.state != null else null
 			if boat == null:
-				MapDialogs.info(_root, {"lines": ["Summon Boat failed!!!"]})
 				return
 			boat.tile = r.dest
 			if _boats_changed_fn.is_valid():
@@ -112,13 +119,13 @@ func cast(id: String) -> void:
 		"fail":
 			MapDialogs.info(_root, {"lines": [String(r.text)]})
 			return
-	if is_travel_spell:
-		if hero_node != null:
-			hero_node.move_points = maxi(0, hero_node.move_points - 12)
-		if hero_model != null:
-			hero_model.move_points = maxi(0, hero_model.move_points - 12)
 	spell_cast.emit(id, String(r.kind))
 	hero_model.spellbook.cast(id)
+	if id == "town_gate" and Game.state != null:
+		# heroes.exe 0x96c49: the guild teaches him once the charge is spent.
+		var gate := _map.active_object_at_action(r.dest) as TownObject
+		if gate != null:
+			Game.state.human().town_by_object_id(gate.id).teach_visiting_hero(hero_model)
 
 func _open_dimension_door(id: String, ctx: Dictionary) -> void:
 	var dlg: DimensionDoorDialog = load("res://src/ui/dimension_door_dialog.gd").new()
@@ -126,12 +133,6 @@ func _open_dimension_door(id: String, ctx: Dictionary) -> void:
 	dlg.open(_map)
 	var hero_model: HeroModel = ctx.get("hero")
 	var hero_node: Hero = _hero_fn.call() as Hero if _hero_fn.is_valid() else null
-	# heroes.exe 0x968c6 spends the movement before the target screen opens, so a
-	# cancel still costs it; the charge (0xb0b4c) goes only once a cast goes off.
-	if hero_node != null:
-		hero_node.move_points = maxi(0, hero_node.move_points - 12)
-	if hero_model != null:
-		hero_model.move_points = maxi(0, hero_model.move_points - 12)
 	dlg.destination_selected.connect(func(dest: Vector2i):
 		if not AdventureSpells.is_dimension_door_click_target(dest, ctx):
 			return # 0xa39cc ignores the click and keeps the screen open
@@ -147,26 +148,13 @@ func _open_dimension_door(id: String, ctx: Dictionary) -> void:
 		spell_cast.emit(id, "teleport")
 	)
 
-## Tiles of player-owned towns the hero isn't already standing on (Town Gate/
-## Portal can't send the hero to a town it already occupies), excluding towns
-## currently occupied by another friendly hero (KB spells.md 5.2 Town Gate note).
-func _friendly_towns(include_occupied: bool = false) -> Array:
+## The gate tiles of the kingdom's towns, in its own list's order.
+func _owned_town_tiles() -> Array:
 	var out: Array = []
-	var hero_node := _hero_fn.call() as Hero if _hero_fn.is_valid() else null
-	var hero_tile: Vector2i = hero_node.tile if hero_node != null else Vector2i(-1, -1)
-	var occupied: Array = []
-	if not include_occupied:
-		if _root != null and _root.has_method("occupied_hero_tiles"):
-			occupied = _root.occupied_hero_tiles()
-		elif Game.state != null:
-			for p: PlayerState in Game.state.players:
-				for hm: HeroModel in p.heroes:
-					if hm.tile != Vector2i(-1, -1):
-						occupied.append(hm.tile)
-	for o: MapObject in _map.objects:
-		if o is TownObject and Game.state != null \
-				and o.owner == Game.state.active_player_side:
-			var dest := (o as TownObject).action_tile
-			if dest != hero_tile and (include_occupied or not occupied.has(dest)):
-				out.append(dest)
+	if Game.state == null or Game.state.players.is_empty():
+		return out
+	for town: TownModel in Game.state.human().towns:
+		var gate := _map.object_by_id(town.object_id) as TownObject
+		if gate != null:
+			out.append(gate.action_tile)
 	return out

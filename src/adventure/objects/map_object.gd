@@ -91,6 +91,23 @@ func mark_visited(hero_id: int) -> void:
 func was_visited_by(hero_id: int) -> bool:
 	return visited_by.has(hero_id)
 
+## A morale or luck site whose bonus lasts to the end of the next battle.
+func is_battle_bonus() -> bool:
+	return String(params.get("once", "")) == "per_battle"
+
+## The line such a site leaves in the hero's modifier list.
+func battle_bonus_tag() -> String:
+	var site := "Faerie ring" if type == "faerie_ring" else type.capitalize()
+	return "%s visited +%d" % [site, int(params.get("amount", 0))]
+
+## Whether a stat site has nothing for this hero now. For a next-battle bonus
+## that is one flag per kind of site (heroes.exe hero +0xae, 0xb2bee).
+func spent_for(hero: HeroModel, hero_id: int) -> bool:
+	if is_battle_bonus():
+		return hero != null and (battle_bonus_tag() in hero.temporary_morale_modifiers
+				or battle_bonus_tag() in hero.temporary_luck_modifiers)
+	return was_visited_by(hero_id)
+
 ## Persisted mutable state (owner/consumed/stock/visited_by). Subclasses call
 ## super and merge their own keys in.
 func save_state() -> Dictionary:

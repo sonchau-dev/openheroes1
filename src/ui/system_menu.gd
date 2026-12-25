@@ -323,7 +323,7 @@ func _input(event: InputEvent) -> void:
 		var local_pos: Vector2 = mb.position - PANEL_POS
 		var help := get_help_text_at(local_pos)
 		if help != "":
-			MapDialogs.info(self, {"text": help, "centered": true})
+			MessageBox.present(self, help, MessageBox.HOLD, [], false)
 		get_viewport().set_input_as_handled()
 		return
 

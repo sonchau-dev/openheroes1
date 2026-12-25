@@ -30,11 +30,6 @@ var show_dialog: bool = false     # resolver pops MapDialogs.info with `message`
 var teleport_to: Vector2i = Vector2i(-1, -1)  # != (-1,-1) -> resolver calls its
                                                # teleport_fn(teleport_to)
                                                # (stone_liths random pool)
-var reveal_map: bool = false      # Obelisk: true ->
-                                   # resolver calls its reveal_fn (human explore_all()
-                                   # + FogLayer.explore_everything()), mirroring the
-                                   # teleport_fn wiring above. Fires only for the
-                                   # single-obelisk-on-the-map special case.
 var open_oracle: bool = false     # Oracle/Shrine: resolver opens the blind-seer
                                    # introduction, then calls _open_oracle_fn for
                                    # the complete player-ranking screen. The

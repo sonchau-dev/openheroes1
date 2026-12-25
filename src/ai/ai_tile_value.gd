@@ -185,7 +185,8 @@ static func _f32(x: float) -> float:
 ## heroes.exe 0x6e950. `defender_side` -1 means neutral. Am and Dm are the
 ## computer's ratings (army_rating), A0 and D0 plain count x rating. A town's
 ## defender rates its garrison with the hero and the tower, then the hero's
-## own army (`defender_extra`). Returns {p, own_loss, enemy_loss, value}.
+## own army (`defender_extra`); for a hero in a town it is the other way round.
+## Returns {p, own_loss, enemy_loss, value}.
 static func battle(ctx: Ctx, attacker: ArmyData, defender: ArmyData,
 		defender_hero: HeroModel = null, siege := false, defender_side := -1,
 		with_hero := true, siege_town: TownModel = null,
@@ -258,7 +259,7 @@ static func value(o: MapObject, ctx: Ctx, raw := false) -> float:
 		v = supported(v, ctx)
 	if ctx != null and ctx.strong < 1.0 and not (o is TownObject
 			and (o as TownObject).owner >= 0 and (o as TownObject).owner != ctx.ai.side):
-		v = float(int(v * ctx.strong))
+		v = weighed_down(v, ctx)
 	# 0x7338b: mode 0 (the potential's) floors a negative value at 0; only a
 	# hero's (the planner's hero case, not this function) stays negative.
 	if not raw and v < 0.0:
@@ -269,6 +270,10 @@ static func value(o: MapObject, ctx: Ctx, raw := false) -> float:
 ## The strong-hero factor never applies to a hero (0x71f1e clears 0x3208c).
 static func supported(v: float, ctx: Ctx) -> float:
 	return float(int(v * ctx.support)) if ctx.support < 1.0 else v
+
+## `v` times the strong-hero factor, truncated at the same exit (0x732fb).
+static func weighed_down(v: float, ctx: Ctx) -> float:
+	return float(int(v * ctx.strong)) if ctx.strong < 1.0 else v
 
 ## Whether the support factor scales `o`'s value: every tile case but those
 ## that clear data 0x32088, which are an own town, a stack worth fighting
@@ -315,7 +320,7 @@ static func _value(o: MapObject, ctx: Ctx, raw: bool) -> float:
 		return 0.0
 	var boosters: Dictionary = rules().get("boosters", {})
 	if boosters.has(o.type):
-		return 0.0 if o.was_visited_by(ctx.hero_id) else ctx.hero_weight * float(boosters[o.type])
+		return 0.0 if o.spent_for(ctx.hero, ctx.hero_id) else ctx.hero_weight * float(boosters[o.type])
 	match o.type:
 		"chest":
 			return gold * float(rules().get("chest_gold", 1500))
@@ -409,6 +414,13 @@ static func _mine(m: Mine, ctx: Ctx) -> float:
 		value = value * float(fight.p) + float(fight.value)
 	return maxf(0.0, value)
 
+## heroes.exe 0xb60be: at the gate the hero weighs the fight once more, for a
+## flat reward, and may leave.
+static func worth_dragons(dragons: ArmyData, ctx: Ctx) -> bool:
+	var fight := battle(ctx, ctx.hero.army, dragons)
+	var reward := float((rules().get("dragon_city", {}) as Dictionary).get("arrival_reward", 500))
+	return int(reward * float(fight.p) + int(fight.value)) > 0
+
 static func _dragon_city(dc: DragonCity, ctx: Ctx) -> float:
 	if not _hostile_owner(dc.owner, ctx):
 		return 0.0
@@ -418,40 +430,46 @@ static func _dragon_city(dc: DragonCity, ctx: Ctx) -> float:
 	if not dc.is_armed():
 		return income
 	var fight := battle(ctx, ctx.hero.army, dc.guard)
-	return maxf(0.0, float(int(income * float(fight.p) + int(fight.value))))
+	return maxf(0.0, float(int(int(income) * float(fight.p) + int(fight.value))))
 
-## heroes.exe 0x74228: n creatures x rating x f9, less the price of paid ones
-## at resource worth, less the weakest other stack when the army is full.
+## heroes.exe 0x74228: what `available` creatures are worth to the hero and how
+## many he takes: {n, value, col}. n is what the treasury affords at `price` per
+## head ({} for free ones), value is n x rating x f9 less the price at resource
+## worth, and an offer worth less than nothing is refused (n 0). An army with no
+## room gives up the stack in column `col` (-1 when there is room). That stack is
+## the one with the smallest count x rating, except that the original reads the
+## rating of the creature whose native id is the column's number: a Peasant's for
+## the first, an Archer's for the second and so on, whoever stands there.
+static func recruit_offer(unit: String, available: int, price: Dictionary, ctx: Ctx) -> Dictionary:
+	var none := {"n": 0, "value": 0, "col": -1}
+	var army := ctx.hero.army
+	var n := available
+	for r: String in price:
+		if int(price[r]) > 0:
+			var have := ctx.ai.gold() if r == "gold" else int(ctx.ai.resources.get(r, 0))
+			n = mini(n, have / int(price[r]))
+	if n <= 0 or army == null:
+		return none
+	var fight := n * ArmyStrength.unit_power(unit)
+	var col := -1
+	if not army.can_add(unit):
+		var weakest := INF
+		var columns := army.resolved_columns()
+		for c in ArmyData.MAX_SLOTS:
+			var worth := int(army.slots[columns.find(c)].count) \
+					* ArmyStrength.unit_power(CreatureCatalog.unit_of(c))
+			if worth < weakest:
+				weakest = worth
+				col = c
+		fight -= weakest
+	var value := int(fight * float(ctx.econ.get("f9", 1.0))) \
+			- n * AIBuyer.cost_eq(price, ctx.econ.get("worth", {}))
+	return none if value < 0 else {"n": n, "value": value, "col": col}
+
 static func recruit_value(dw: Dwelling, ctx: Ctx) -> float:
-	if dw.consumed or dw.available <= 0 or ctx.hero.army == null:
+	if dw.consumed:
 		return 0.0
-	var paid := dw.cost > 0 or not dw.cost_resources.is_empty()
-	# 0x74228 caps a paid dwelling at what the treasury affords; a full army
-	# gives up its weakest stack below rather than zeroing the value.
-	var n := dw.available
-	if paid:
-		var price := dw.cost_resources.duplicate()
-		price["gold"] = dw.cost
-		for r: String in price:
-			if int(price[r]) > 0:
-				var have := ctx.ai.gold() if r == "gold" else int(ctx.ai.resources.get(r, 0))
-				n = mini(n, have / int(price[r]))
-	if n <= 0:
-		return 0.0
-	var value := n * ArmyStrength.unit_power(dw.unit) * float(ctx.econ.get("f9", 1.0))
-	if paid:
-		var price := dw.cost_resources.duplicate()
-		price["gold"] = dw.cost
-		value -= n * AIBuyer.cost_eq(price, ctx.econ.get("worth", {}))
-	if not ctx.hero.army.can_add(dw.unit):
-		value -= _weakest_stack(ctx.hero.army)
-	return value
-
-static func _weakest_stack(army: ArmyData) -> float:
-	var weakest := INF
-	for s: Dictionary in army.slots:
-		weakest = minf(weakest, float(s.count) * ArmyStrength.unit_power(String(s.unit)))
-	return 0.0 if weakest == INF else weakest
+	return float(recruit_offer(dw.unit, dw.available, dw.total_cost_for(1), ctx).value)
 
 ## 0x71cc9: a stack that offers to join is worth 0.6 x the troops (when the
 ## army has room) + 0.4 x the fight; otherwise the fight alone.
@@ -502,7 +520,7 @@ static func confidence(o: MapObject, ctx: Ctx) -> int:
 ## stack's plain rating. Room in the army only decides
 ## whether the join is worth anything.
 static func will_join(stack: NeutralStack, ctx: Ctx) -> bool:
-	if not stack.joinable or stack.fought_before or stack.authored_fixed \
+	if not stack.joinable or stack.authored_fixed \
 			or stack.army == null or stack.army.slots.is_empty() \
 			or String(stack.army.slots[0].unit) == "ghost":
 		return false
@@ -583,6 +601,12 @@ static func _mill(wp: WeeklyPickup, ctx: Ctx) -> float:
 		mean += _worth(ctx, String(res))
 	return float(rules().get("windmill_amount", 2)) * mean / pool.size()
 
+## The computer's value of a spell (data 0x1f17c): 0 for the adventure spells but
+## Dimension Door, and for Turn Undead.
+static func spell_value(id: String) -> int:
+	var extra: Dictionary = (rules().get("shrine", {}) as Dictionary).get("extra_values", {})
+	return int((rules()["rating"]["spell_values"] as Dictionary).get(id, extra.get(id, 0)))
+
 ## 0x728d7: what a shrine's spell adds, the spell's value (data 0x1f17c) x
 ## (charge curve at the hero's knowledge - at the charges he holds), and for
 ## spells that scale with power x the skill table at his knowledge. Nothing
@@ -593,8 +617,7 @@ static func shrine_value(sh: Shrine, ctx: Ctx) -> float:
 	if k <= 0 or not hero.has_spellbook or hero.spellbook == null or sh.spell_id == "":
 		return 0.0
 	var r: Dictionary = rules().get("rating", {})
-	var extra: Dictionary = (rules().get("shrine", {}) as Dictionary).get("extra_values", {})
-	var v := float((r.get("spell_values", {}) as Dictionary).get(sh.spell_id, extra.get(sh.spell_id, 0)))
+	var v := float(spell_value(sh.spell_id))
 	var curve: Array = r.get("charges", [])
 	var held := hero.spellbook.charges(sh.spell_id) if hero.spellbook.spells.has(sh.spell_id) else 0
 	var top := curve.size() - 1
@@ -630,7 +653,7 @@ static func town_value(town: TownObject, garrison: ArmyData, defender_hero: Hero
 	var owner: PlayerState = ctx.state.player_of(town.owner) if ctx.state != null and town.owner >= 0 else null
 	var model: TownModel = owner.town_by_object_id(town.id) if owner != null else null
 	if model == null and town.owner < 0:
-		model = town.neutral_model()
+		model = town.neutral_town
 	var fight := battle(ctx, ctx.hero.army, garrison if garrison != null else ArmyData.new(),
 			defender_hero, true, town.owner, true, model, hero_army)
 	if fight_out != null:
@@ -657,7 +680,7 @@ static func _base_worth(town: TownObject, ctx: Ctx) -> float:
 	var owner: PlayerState = ctx.state.player_of(town.owner) if ctx.state != null and town.owner >= 0 else null
 	var model: TownModel = owner.town_by_object_id(town.id) if owner != null else null
 	if model == null and town.owner < 0:
-		model = town.neutral_model()
+		model = town.neutral_town
 	if model != null:
 		worth += _building_worth(model)
 	return worth
@@ -683,7 +706,9 @@ static func hero_value(target: HeroModel, side: int, in_town: TownObject, ctx: C
 		raw := false, fight_out: Variant = null) -> float:
 	var owner_model: PlayerState = ctx.state.player_of(side) if ctx.state != null and side >= 0 else null
 	var held: TownModel = owner_model.town_by_object_id(in_town.id) if owner_model != null and in_town != null else null
-	var fight := battle(ctx, ctx.hero.army, target.army, target, in_town != null, side, true, held)
+	# The town's garrison counts with him (0x6e9b0), its tower too.
+	var fight := battle(ctx, ctx.hero.army, target.army, target, in_town != null, side, true, held,
+			held.army if held != null else null)
 	if fight_out != null:
 		(fight_out as Dictionary)["p"] = float(fight.p)
 	var value := float(fight.value)
@@ -743,10 +768,19 @@ static func guild_value(town: TownModel, hero: HeroModel) -> int:
 			total = int(total + gain * float(values.get(id, 0)) * (k if id in scaled else 1))
 	return total
 
+## A trip home is worth no troops unless hero and town have a creature type in
+## common, an empty slot in each counting as one (0x74bef..0x74c27).
+static func _troops_meet(a: ArmyData, b: ArmyData) -> bool:
+	if a.slots.size() < ArmyData.MAX_SLOTS and b.slots.size() < ArmyData.MAX_SLOTS:
+		return true
+	return a.slots.any(func(s: Dictionary) -> bool: return b.count_of(String(s.unit)) > 0)
+
 ## The troop swap's share of a trip home (0x74b21..0x74c2f).
 static func _swap_value(town: TownModel, ctx: Ctx) -> float:
 	var r: Dictionary = AIController.rules().get("castle_swap", {})
 	var h: Dictionary = rules().get("home", {})
+	if not _troops_meet(ctx.hero.army, town.army):
+		return 0.0
 	var hero_str := ArmyStrength.of(ctx.hero.army)
 	var town_str := ArmyStrength.of(town.army)
 	var total := hero_str + town_str

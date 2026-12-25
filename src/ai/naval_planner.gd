@@ -5,11 +5,6 @@ extends RefCounted
 ## click path this may include both boarding and disembarking in one plan; the
 ## turn runner stops at each transition and resumes on a later day.
 
-const STEP_DELTAS: Array[Vector2i] = [
-	Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, 0), Vector2i(1, -1),
-	Vector2i(0, -1), Vector2i(-1, -1), Vector2i(-1, 0), Vector2i(-1, 1),
-]
-
 static func find(grid: PassabilityGrid, map: MapData, state: GameState,
 		from: Vector2i, to: Vector2i, mode: StringName = &"land",
 		carried_boat_id: int = -1, hero_class: String = "") -> Array:
@@ -53,11 +48,12 @@ static func find(grid: PassabilityGrid, map: MapData, state: GameState,
 			return _reconstruct(parent, step_kinds, key)
 		if tile != from and grid.terminal_at(tile) != null:
 			continue
-		for d: Vector2i in STEP_DELTAS:
+		for d: Vector2i in Pathfinder.DIR_DELTAS:
 			var next: Vector2i = tile + d
 			var kind := TravelRules.step_kind(map, grid, state,
 					current_mode, tile, next)
-			if kind == TravelRules.INVALID:
+			# A route at sea never enters a Shipwreck's cell (heroes.exe 0x87c71).
+			if kind == TravelRules.INVALID or (current_mode == &"sea" and grid.wrecks.has(next)):
 				continue
 			if kind == TravelRules.ENGAGE and next != to:
 				continue

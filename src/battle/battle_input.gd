@@ -112,32 +112,12 @@ static func best_attack_dest(state: BattleState, actor: BattleStack, target: Bat
 
 ## The anchor a tap on an empty cell sends `actor` to, or (-1, -1) when the
 ## cell is out of reach.
-##
-## A wide stack covers two cells, and the player points at a cell rather than
-## at an anchor: the stack walks toward the tapped cell and stops when the
-## nearest part of it arrives. The tapped cell can therefore end up under the
-## stack's front cell or under its rear cell. Of the two placements that cover
-## it, the cheaper one wins and the front placement breaks a tie, so tapping
-## the empty cell in front of a stack walks it forward one hex, and tapping
-## the cell behind it walks it back one hex.
 static func tap_dest(state: BattleState, actor: BattleStack, clicked: Vector2i) -> Vector2i:
 	var reach := state.reachable_for(actor)
-	if not actor.wide:
-		return clicked if reach.has(clicked) else Vector2i(-1, -1)
-	var candidates: Array[Vector2i] = [
-		clicked - Vector2i(actor.body_dx(), 0),   # the tapped cell becomes the front cell
-		clicked,                                  # the tapped cell becomes the rear cell
-	]
-	var best := Vector2i(-1, -1)
-	var best_cost := 1 << 30
-	for cand: Vector2i in candidates:
-		if not reach.has(cand):
-			continue
-		var cost := int(reach[cand])
-		if cost < best_cost:
-			best_cost = cost
-			best = cand
-	return best
+	for anchor: Vector2i in actor.anchors_for(clicked):
+		if reach.has(anchor):
+			return anchor
+	return Vector2i(-1, -1)
 
 static func resolve(state: BattleState, actor: BattleStack, clicked: Vector2i, mouse_pos: Vector2 = Vector2.INF) -> Dictionary:
 	var occ := state.stack_at(clicked)

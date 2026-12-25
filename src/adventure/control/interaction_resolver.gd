@@ -13,6 +13,8 @@ signal interaction_resolved(obj: MapObject, result: VisitResult)
 ## (the original null guards are preserved) and to live values once _ready()
 ## finishes and object visits fire.
 
+const PickupHandler := preload("res://src/adventure/objects/handlers/pickup.gd")
+
 var _root: Node2D
 var _map: MapData
 var _astar_fn: Callable          # func() -> PassabilityGrid (late-bound; null pre-build)
@@ -25,18 +27,12 @@ var _prepare_for_battle_fn: Callable  # persist + _following=false + input.clear
 var _enter_town_fn: Callable     # _following=false + input.clear_path() (no persist)
 var _hud_fn: Callable            # func() -> AdventureHud (may be null)
 var _update_ui_fn: Callable      # func() -> void
-var _check_game_over_fn: Callable  # func() -> void
+var _check_game_over_fn: Callable  # func() -> bool, true when the game ended
 var _player_hero_death_fn: Callable  # func() -> void
 var _first_ai_fn: Callable       # func() -> PlayerState (reads Game.state directly)
 var _ai_hero_death_fn: Callable  # func(PlayerState) -> void (routes to _ai or nulls state)
 var _teleport_fn: Callable       # func(tile: Vector2i) -> void (root.teleport_hero;
                                   # mirrors spell_controller.gd's _teleport_fn wiring)
-var _reveal_fn: Callable         # func() -> void (obelisk's
-                                  # single-obelisk-on-the-map special case; mirrors _teleport_fn's
-                                  # wiring. adventure_map.gd's closure calls _fog.explore_everything(),
-                                  # which fills its bound player's (Game.state.human()) explored bitset
-                                  # AND redraws the fog; v1 always reveals the human side (0), same
-                                  # simplification as the reveal-all spell.)
 var _occupied_tiles_fn: Callable # func() -> Array of Vector2i (root.occupied_hero_tiles:
                                   # ALL live human hero nodes, active and inactive, + the AI
                                   # hero — stone_liths destination-occupancy)
@@ -51,6 +47,8 @@ var _open_puzzle_fn: Callable    # func() -> void; called after the first-visit
 var pending_resource: MapObject = null
 var pending_cost: int = 0
 var pending_tile: Vector2i = Vector2i(-1, -1)
+## A won fight left an object to visit (Game.pending_followup_object_id).
+var visit_after_battle := false
 ## The "you have lost your last town" box, while it is up. heroes.exe shows it
 ## modally (0xd2908), so the enemy turn waits on it.
 var town_notice: CanvasLayer = null
@@ -61,7 +59,7 @@ func setup(root: Node2D, map: MapData, astar_fn: Callable, world: AdventureWorld
 		hud_fn: Callable, update_ui_fn: Callable, check_game_over_fn: Callable,
 		player_hero_death_fn: Callable, first_ai_fn: Callable,
 		ai_hero_death_fn: Callable, teleport_fn: Callable,
-		occupied_tiles_fn: Callable, reveal_fn: Callable, open_oracle_fn: Callable,
+		occupied_tiles_fn: Callable, open_oracle_fn: Callable,
 		open_puzzle_fn: Callable) -> void:
 	_root = root
 	_map = map
@@ -81,7 +79,6 @@ func setup(root: Node2D, map: MapData, astar_fn: Callable, world: AdventureWorld
 	_ai_hero_death_fn = ai_hero_death_fn
 	_teleport_fn = teleport_fn
 	_occupied_tiles_fn = occupied_tiles_fn
-	_reveal_fn = reveal_fn
 	_open_oracle_fn = open_oracle_fn
 	_open_puzzle_fn = open_puzzle_fn
 
@@ -106,7 +103,8 @@ func collect_pending() -> void:
 
 	var hero := _hero_fn.call() as Hero
 	hero.face_towards(res_tile)
-	hero.move_points = maxi(0, hero.move_points - cost)
+	if cost > 0:   # a monster that attacks him in its zone costs no step
+		hero.pay_step(cost, res_tile)
 	_persist_fn.call()
 	visit(res_obj)
 
@@ -141,6 +139,7 @@ func visit(obj: MapObject) -> void:
 					added = army.add(free_dw.unit, join_count)
 				if not added:
 					free_dw.available += join_count
+					MapDialogs.info(_root, {"lines": [Dwelling.RANKS_FULL]})
 				Game.record_object_state(free_dw)
 				_persist_fn.call()
 				var joined := VisitResult.new()
@@ -178,14 +177,8 @@ func visit(obj: MapObject) -> void:
 				joined.consumed = true
 				interaction_resolved.emit(offer_stack, joined)
 				_update_ui_fn.call()
-				# The monsters joined instead of fighting, so no fight resolves
-				# the mine the hero stepped onto (adventure_map.gd queues it
-				# behind the fight). Take it now -- the hero stands on its
-				# tile -- and drop the queue, or a later battle would capture
-				# a mine out of nowhere.
-				_take_queued_mine(local_side, ctx.hero_model.tile if ctx.hero_model != null else Vector2i(-1, -1))
+				visit_queued()   # the monsters joined, so no fight comes first
 			else:
-				offer_stack.fought_before = true
 				Game.record_object_state(offer_stack)
 				_persist_fn.call()
 				MapDialogs.followers_refusal(_root, func():
@@ -198,7 +191,7 @@ func visit(obj: MapObject) -> void:
 					Game.pending_object_id = offer_stack.id
 					Game.battle_return = "map"
 					_prepare_for_battle_fn.call()
-					_start_object_battle(offer_stack.army)
+					_start_object_battle(offer_stack.army, offer_stack.action_tile)
 				)
 		)
 	if vr.recruit_dwelling != null:
@@ -255,6 +248,9 @@ func visit(obj: MapObject) -> void:
 	elif obj.type == "skeleton" and artifact_was_granted:
 		# heroes.exe 0xb2f35 shows the find with the artifact's icon.
 		MapDialogs.artifact(_root, vr.grant_artifact, vr.message)
+	elif obj.type == "skeleton" and vr.message == PickupHandler.SKELETON_FULL:
+		result_dialog = MapDialogs.weekly_pickup(_root, obj.type, vr.message,
+				{"gold": PickupHandler.SKELETON_GOLD})
 	elif obj is Shrine and vr.show_dialog:
 		var has_book := ctx.hero_model != null and ctx.hero_model.has_spellbook
 		result_dialog = MapDialogs.spell_shrine(_root, (obj as Shrine).spell_id, has_book)
@@ -262,8 +258,6 @@ func visit(obj: MapObject) -> void:
 		pass
 	elif vr.show_dialog and vr.message != "":
 		result_dialog = MapDialogs.info(_root, {"lines": [vr.message]})
-	if vr.reveal_map:
-		_reveal_fn.call()
 	if vr.open_oracle:
 		MapDialogs.shrine(_root, vr.message, _open_oracle_fn)
 	if not vr.choice.is_empty():
@@ -283,11 +277,10 @@ func visit(obj: MapObject) -> void:
 				Game.pending_object_id = obj.id
 				Game.battle_return = "map"
 				_prepare_for_battle_fn.call()
-				_start_object_battle(vr.start_battle)
+				_start_object_battle(vr.start_battle, obj.action_tile)
 			})
 			return
 		if obj is NeutralStack:
-			(obj as NeutralStack).fought_before = true
 			Game.record_object_state(obj)
 			var hero := _hero_fn.call() as Hero
 			if hero != null and _world != null:
@@ -298,7 +291,7 @@ func visit(obj: MapObject) -> void:
 		Game.pending_object_id = obj.id
 		Game.battle_return = "map"
 		_prepare_for_battle_fn.call()
-		_start_object_battle(vr.start_battle)
+		_start_object_battle(vr.start_battle, obj.action_tile)
 		return
 	if vr.enter_town:
 		var tw := obj as TownObject
@@ -326,11 +319,10 @@ func visit(obj: MapObject) -> void:
 				Game.pending_day_advance = false
 				Game.battle_return = "map"
 				_prepare_for_battle_fn.call()
-				_start_object_battle(garrison, &"town")
+				_start_object_battle(garrison, tw.action_tile, &"town")
 			else:
 				capture_town(tw, local_side)
-				_check_game_over_fn.call()
-				_update_ui_fn.call()
+				_open_captured_town()
 			return
 		if tw != null and Game.state != null:
 			Game.state.human().select_town(tw.id)
@@ -352,36 +344,23 @@ func visit(obj: MapObject) -> void:
 			_world.refresh_object(obj.id)   # walkover capture; the handler's message says so
 	if obj is Lighthouse and obj.owner == local_side and prev_owner != local_side:
 		_world.refresh_object(obj.id)
-	# A mine inside a stack's control zone was queued behind that fight
-	# (adventure_map.gd). No fight is running now, so the queue has nobody
-	# left to resolve it: take the mine while the hero stands on it, and drop
-	# the queue so a later battle cannot capture a mine out of nowhere.
-	if vr.join_offer_stack == null and Game.pending_followup_object_id >= 0:
-		_take_queued_mine(local_side, ctx.hero_model.tile if ctx.hero_model != null else Vector2i(-1, -1))
+	if vr.join_offer_stack == null:
+		visit_queued()   # the guarding stack was already gone
 	_update_ui_fn.call()
 
-## Take the mine the hero stepped onto while it was inside a neutral stack's
-## control zone. That mine is queued behind the guarding stack's fight
-## (adventure_map.gd); this resolves the queue outside a fight -- the monsters
-## joined, or the stack was already gone -- and always clears it, so a stale
-## id can never capture a mine the hero never visited.
-func _take_queued_mine(local_side: int, hero_tile: Vector2i) -> CanvasLayer:
+## Visit the object the hero stepped onto inside a neutral stack's control
+## zone. It is queued behind the stack's attack (adventure_map.gd), and is
+## visited once he has won or the monsters have joined. The queue is always
+## cleared, so a later battle cannot open an object he never visited.
+func visit_queued() -> void:
 	var queued_id := Game.pending_followup_object_id
 	Game.pending_followup_object_id = -1
 	if queued_id < 0 or _map == null:
-		return null
-	var mine := _map.object_by_id(queued_id) as Mine
-	if mine == null or mine.owner == local_side:
-		return null
-	# The hero only owns the mine by standing on it; if he has moved on, the
-	# mine stays as it was.
-	if not mine.interaction_tiles().has(hero_tile):
-		return null
-	mine.owner = local_side
-	Game.record_object_state(mine)
-	if _world != null:
-		_world.refresh_object(mine.id)
-	return MapDialogs.mine_captured(_root, mine.res)
+		return
+	var obj := _map.object_by_id(queued_id)
+	var hero: HeroModel = Game.state.human().active() if Game.state != null else null
+	if obj != null and not obj.consumed and hero != null and obj.interaction_tiles().has(hero.tile):
+		visit(obj)
 
 func _present_pending_level_ups(hero: HeroModel, after_dialog: CanvasLayer = null) -> void:
 	if hero == null:
@@ -463,9 +442,15 @@ func _show_choice(vr: VisitResult, ctx: VisitContext) -> void:
 		# being static, cannot call). This _show_choice path is human-only (the AI
 		# never routes through choice dialogs), so the human hero-death fn is correct.
 		if vr.destroy_hero:
-			if Game.state != null and Game.state.hero_pool != null and ctx.hero_model != null:
-				Game.state.hero_pool.release_hero(ctx.hero_model, Game.rng, true)
-			death_fn.call()
+			var die := func() -> void:
+				if Game.state != null and Game.state.hero_pool != null and ctx.hero_model != null:
+					Game.state.hero_pool.release_hero(ctx.hero_model, Game.rng)
+				death_fn.call()
+			if vr.message == "":
+				die.call()
+			else:
+				MapDialogs.demon_cave_info(root, vr.message).connect("chosen",
+						func(_idx: int) -> void: die.call())
 	)
 
 ## Applies the idx'th option of a VisitResult.choice (granted resources and/or
@@ -532,7 +517,11 @@ static func apply_choice(vr: VisitResult, idx: int, ctx: VisitContext) -> void:
 	var pay := int(opt.get("pay", 0))
 	if pay > 0 and Game.state != null:
 		var pp: PlayerState = Game.state.player_of(ctx.player_side)
-		if pp != null:
+		if pp != null and pp.gold() < pay:
+			# He asks first and looks at the purse after (heroes.exe 0xb415c).
+			vr.message = GuardedPickup.DEMON_CAVE_BROKE_MESSAGE
+			vr.destroy_hero = true
+		elif pp != null:
 			pp.add_resources({"gold": -pay})
 	if bool(opt.get("destroy_hero", false)):
 		vr.destroy_hero = true
@@ -579,9 +568,9 @@ func _fight_gate_defender(tw: TownObject, defender: Dictionary) -> void:
 	Game.pending_day_advance = false
 	Game.battle_return = "map"
 	_prepare_for_battle_fn.call()
-	_start_object_battle(hero_army, &"hero", hero)
+	_start_object_battle(hero_army, hero.tile, &"hero", hero)
 
-func _start_object_battle(enemy_army: ArmyData, kind: StringName = &"neutral",
+func _start_object_battle(enemy_army: ArmyData, field: Vector2i, kind: StringName = &"neutral",
 		enemy_hero_model: HeroModel = null) -> void:
 	# Fight with the ACTIVE hero's army (the root's _current_army closure) —
 	# never the stale Game.player_army snapshot, which only to_battle() itself
@@ -591,8 +580,7 @@ func _start_object_battle(enemy_army: ArmyData, kind: StringName = &"neutral",
 		player = _fallback_army_fn.call()
 	var opponent := Game.state.player_of(Game.pending_ai_side) \
 			if Game.state != null and Game.pending_ai_side >= 0 else null
-	var hero := _hero_fn.call() as Hero
-	Game.battle_terrain = _map.terrain_at(hero.tile) if _map != null and hero != null else "grass"
+	Game.battle.set_field(_map, field)
 	Game.to_battle(player, enemy_army, enemy_hero_model, kind,
 			opponent != null and not opponent.is_ai and Game.pvp_control_allowed(),
 			opponent.side if opponent != null else -1)
@@ -649,6 +637,8 @@ func resolve_post_battle() -> void:
 				# After a mutual wipe-out no attacker is left to take the gate.
 				if not Game.last_battle_wipeout:
 					capture_town(_map.object_by_id(Game.pending_town_battle_id) as TownObject, ai.side if ai != null else 1)
+					if ai != null and ai.active() != null:
+						Game.battle.taken_from_human = [ai.active().hero_name, Game.pending_town_battle_id, Game.state.day]
 				if hero_defense and not withdrew:
 					if ai != null:
 						_capture_spoils(ai.active(), local_hero, false)
@@ -704,6 +694,18 @@ func resolve_post_battle() -> void:
 		Game.last_battle_outcome = &""
 		Game.pending_followup_object_id = -1
 		return
+	var fought := _map.object_by_id(Game.pending_object_id)
+	if fought is NeutralStack and (Game.last_winner == 0 or Game.last_battle_wipeout):
+		# Beaten, or dead together with the hero's army (heroes.exe 0xb6f32).
+		(fought as NeutralStack).consumed = true
+		if _astar_fn.is_valid():
+			var astar := _astar_fn.call() as PassabilityGrid
+			if astar != null:
+				astar.invalidate_guard_zones()
+		Game.record_object_state(fought)
+		var beaten := VisitResult.new()
+		beaten.consumed = true
+		interaction_resolved.emit(fought, beaten)   # the stack fades out: killfade
 	if Game.last_winner == 1:   # neutral/object side
 		# Object battles return through a separate branch from hero-vs-hero and
 		# town battles. A loss must still remove the active hero; previously this
@@ -712,18 +714,8 @@ func resolve_post_battle() -> void:
 		if not withdrew:
 			_player_hero_death_fn.call()
 	elif Game.last_winner == 0:   # player side
-		var obj := _map.object_by_id(Game.pending_object_id)
-		if obj is NeutralStack:
-			(obj as NeutralStack).consumed = true
-			if _astar_fn.is_valid():
-				var astar := _astar_fn.call() as PassabilityGrid
-				if astar != null:
-					astar.invalidate_guard_zones()
-			Game.record_object_state(obj)
-			var beaten := VisitResult.new()
-			beaten.consumed = true
-			interaction_resolved.emit(obj, beaten)   # the stack fades out: killfade
-		elif obj is GuardedPickup:
+		var obj := fought
+		if obj is GuardedPickup:
 			# Victory over a banded-guard site. Re-read the
 			# SAME band the handler rolled and fought (rolled_band persisted through
 			# the scene reload) and apply that band's reward. Human hero for exp/
@@ -735,14 +727,14 @@ func resolve_post_battle() -> void:
 			var human := Game.state.human() if Game.state != null else null
 			var hero_model: HeroModel = human.active() if human != null else null
 			var reward_result := VisitResult.new()
-			GuardedPickup.apply_reward(gp, gp.rolled_band, human, hero_model, Game.rng)
+			reward_result.grant_artifact = GuardedPickup.apply_reward(
+					gp, gp.rolled_band, human, hero_model, Game.rng)
 			if gp.rolled_band >= 0 and gp.rolled_band < gp.outcomes.size():
 				var reward: Dictionary = (gp.outcomes[gp.rolled_band] as Dictionary).get("reward", {})
 				var gold := int(reward.get("gold", 0))
 				if gold != 0:
 					reward_result.granted = {"gold": gold}
 				reward_result.grant_exp = int(reward.get("exp", 0))
-				reward_result.grant_artifact = gp.reward_artifact(gp.rolled_band)
 			Game.record_object_state(gp)
 			interaction_resolved.emit(gp, reward_result)
 			if gp.type == "demon_cave":
@@ -792,18 +784,16 @@ func resolve_post_battle() -> void:
 			if dc_prev_owner != local_side:
 				_world.refresh_object(obj.id)
 				level_up_after = MapDialogs.info(_root, {"text": load("res://src/adventure/objects/handlers/dragon_city.gd").CONQUERED})
-	if Game.last_winner == 0 and Game.pending_followup_object_id >= 0:
-		# The hero won the guarding stack's fight while standing on the mine
-		# he stepped onto: the mine is his now.
-		var queued_hero_tile := level_up_hero.tile if level_up_hero != null else Vector2i(-1, -1)
-		var queued_mine_dialog := _take_queued_mine(local_side, queued_hero_tile)
-		if queued_mine_dialog != null:
-			level_up_after = queued_mine_dialog
-	Game.pending_followup_object_id = -1
+	# The map is not built yet, so the scene root makes the visit, after the
+	# level-up windows.
+	visit_after_battle = Game.last_winner == 0 and Game.pending_followup_object_id >= 0
+	if not visit_after_battle:
+		Game.pending_followup_object_id = -1
 	_present_pending_level_ups(level_up_hero, level_up_after)
 	Game.pending_object_id = -1
 	Game.last_winner = -1
 	Game.last_battle_outcome = &""
+	Game.last_battle_wipeout = false
 	Game.battle_return = "town"
 
 ## Transfer the stable town model and its garrison/buildings to the new kingdom.
@@ -813,6 +803,8 @@ func resolve_post_battle() -> void:
 const VANISHED_MESSAGE := "As you reach for the %s, it mysteriously disappears."
 
 func _capture_spoils(winner: HeroModel, loser: HeroModel, loser_is_ai := false) -> void:
+	if Game.last_battle_wipeout:
+		return   # a draw: nobody is left to take anything (0xb7648)
 	var vanished: Array = []
 	HeroModel.capture_artifacts(winner, loser, loser_is_ai, vanished)
 	if _root == null:
@@ -825,6 +817,20 @@ func _capture_spoils(winner: HeroModel, loser: HeroModel, loser_is_ai := false) 
 			)
 		else:
 			MapDialogs.artifact(_root, id, text)
+
+## Walking into an undefended town opens its screen (heroes.exe 0xb4a93), after
+## any message the capture raised and not over a finished game.
+func _open_captured_town() -> void:
+	if _check_game_over_fn.call():
+		return
+	var open := func() -> CanvasLayer:
+		_enter_town_fn.call()
+		Game.to_town(Game.ensure_player_hero(_army_fn.call()))
+		return null
+	if _root != null and _root.has_method("queue_modal_dialog"):
+		_root.call("queue_modal_dialog", open)
+	else:
+		open.call()
 
 ## Returns the "lost your last town" box when this capture raised one.
 func capture_town(tw: TownObject, new_side: int) -> CanvasLayer:
@@ -846,17 +852,11 @@ func capture_town(tw: TownObject, new_side: int) -> CanvasLayer:
 		new_player = Game.state.player_of(new_side)
 		var model: TownModel = old_player.remove_town(tw.id) if old_player != null else null
 		if model == null:
-			model = TownModel.new()
-			model.object_id = tw.id
+			model = tw.neutral_town
+			tw.neutral_town = null
+			if model == null:
+				model = tw.start_model(Game.rng, TownModel.SECOND_DWELLING["fixed"])
 			model.town_name = town_name
-			model.setup(0, {}, ArmyData.new(), tw.town_type)
-			if tw.neutral_built.is_empty():
-				model.init_start_buildings(Game.rng if Game != null else RandomNumberGenerator.new(), false)
-			else:
-				model.set_start_dwellings(tw.neutral_built)
-			if not bool(tw.params.get("has_castle", true)):
-				model.has_castle = false
-			model.roll_guild(Game.rng if Game != null else RandomNumberGenerator.new())
 		# The town changes hands empty: the garrison fought the winner (or died
 		# with the gate hero). Troops that did not fit into that hero's five
 		# slots -- or survivors left by an AI quick-fight -- stayed on the model,
@@ -869,6 +869,10 @@ func capture_town(tw: TownObject, new_side: int) -> CanvasLayer:
 		if new_player != null:
 			new_player.add_town(model)
 			new_player.select_town(tw.id)
+			# heroes.exe 0xb4a9b: however he came in, the hero in the gate learns
+			# what the guild teaches.
+			if new_player.active() != null:
+				model.teach_visiting_hero(new_player.active())
 			if Game != null and "prefer_active_town" in Game:
 				Game.prefer_active_town = true
 		if old_player != null:

@@ -276,7 +276,7 @@ func _ready() -> void:
 		if _audio != null:
 			_audio.play_spell(id, kind))
 	_input.spellbook_requested.connect(func():
-		if _hero != null and not _is_modal_active():
+		if _hero_current() and not _is_modal_active():
 			_spells.open_spellbook())
 	_input.puzzle_map_requested.connect(func():
 		if not _is_modal_active():
@@ -326,9 +326,13 @@ func _ready() -> void:
 	_input.hero_double_clicked.connect(func():
 		if not _is_modal_active():
 			_on_hero_double_clicked())
-	_input.hero_selected.connect(func():
-		if not _is_modal_active():
-			_on_hero_selected())
+	_input.hero_selected.connect(func(tile: Vector2i):
+		if _is_modal_active():
+			return
+		for i in _heroes.size():
+			if _heroes[i].tile == tile:
+				_set_active_hero(i)
+				return)
 	_input.path_confirmed.connect(_confirm_path)
 	_input.stop_hero_requested.connect(stop_active_hero)
 	_input.route_changed.connect(_update_button_states)
@@ -403,8 +407,8 @@ func _ready() -> void:
 
 			_quick_hero_info.hide_info()
 			_quick_town_info.hide_info()
-			var info := AdventureInspector.inspect_tile(_map, _fog, tile)
-			_quick_info.show_info(String(info.get("title", "")), String(info.get("body", "")), screen_pos)
+			_quick_info.show_info(AdventureInspector.inspect_tile(_map, _fog, tile,
+					Game.state.boats if Game.state != null else []), screen_pos)
 	)
 	_input.inspect_dismissed.connect(func():
 		_quick_hero_info.hide_info()
@@ -558,7 +562,15 @@ func _pump_dialog_queue() -> void:
 			_sync_popup_cursor()
 			return
 
-	# 3. If game over was pending, show it after all dialogue panels are dismissed
+	# 3. The hero won the fight with the monster guarding the object he rode
+	# onto, so he visits it now.
+	if _resolver != null and _resolver.visit_after_battle:
+		_resolver.visit_after_battle = false
+		_resolver.visit_queued.call_deferred()   # it may change the scene
+		call_deferred("_pump_dialog_queue")
+		return
+
+	# 4. If game over was pending, show it after all dialogue panels are dismissed
 	if _pending_game_over_message != "":
 		var msg := _pending_game_over_message
 		_pending_game_over_message = ""
@@ -687,17 +699,17 @@ func _confirm_path(path: Array) -> void:
 			kind = TravelRules.MOVE
 		if kind == TravelRules.INVALID:
 			break
+		var straight_cost := Hero.step_cost(walk_path[i - 1],
+				walk_path[i - 1] + Vector2i.RIGHT, _map,
+				_hero.travel_mode == &"sea", _hero.hero_class)
 		if not TravelRules.is_walk(kind):
-			if remaining <= 0:
+			if remaining < straight_cost:
 				break
 			prefix.append(walk_path[i])
 			step_charges.append(remaining)
 			break
 		var raw_cost := TravelRules.step_cost(kind, walk_path[i - 1], walk_path[i], _map,
 				_hero.hero_class)
-		var straight_cost := Hero.step_cost(walk_path[i - 1],
-				walk_path[i - 1] + Vector2i.RIGHT, _map,
-				_hero.travel_mode == &"sea", _hero.hero_class)
 		if not Pathfinder.can_take_today(raw_cost, straight_cost, remaining):
 			break
 		var charged_cost := Pathfinder.current_day_step_cost(
@@ -740,21 +752,18 @@ func _confirm_path(path: Array) -> void:
 	var local_side := Game.state.active_player_side if Game.state != null else 0
 	var enemy_side_at_dest := _enemy_side_at_tile(last_tile)
 
-	if last_obj != null and last_obj.is_walk_on_pickup():
-		_resolver.set_pending(last_obj, step_charges[-1], last_tile)
-		prefix.remove_at(prefix.size() - 1)
-	elif enemy_side_at_dest >= 0:
+	# heroes.exe 0xa7eab..0xa822a: the hero stays beside a walk-on object, a
+	# monster, a hostile hero or a garrisoned hostile town, and rides onto
+	# anything else, a Graveyard or a guarded mine included.
+	if enemy_side_at_dest >= 0 and not (last_obj != null and last_obj.is_walk_on_pickup()):
 		_pending_attack_tile = last_tile
 		_pending_attack_cost = step_charges[-1]
 		prefix.remove_at(prefix.size() - 1)
-	elif last_obj is TownObject:
-		if (last_obj as TownObject).is_guarded_against(local_side, _map):
-			_resolver.set_pending(last_obj, step_charges[-1], last_tile)
-			prefix.remove_at(prefix.size() - 1)
-	elif last_obj != null and last_obj.is_armed():
+	elif last_obj != null and (last_obj.is_walk_on_pickup() or last_obj is NeutralStack \
+			or (last_obj is TownObject and (last_obj as TownObject).is_guarded_against(local_side, _map))):
 		_resolver.set_pending(last_obj, step_charges[-1], last_tile)
 		prefix.remove_at(prefix.size() - 1)
-	elif protecting_stack != null:
+	elif protecting_stack != null and _hero.travel_mode == &"land":
 		_resolver.set_pending(protecting_stack, 0, protecting_stack.action_tile)
 
 	if prefix.size() < 2:
@@ -803,15 +812,9 @@ func _build_ui() -> void:
 	var heroes_nodes_fn := func() -> Array: return _heroes
 	_hud.setup(_map, human, heroes_nodes_fn, _hero, _cam, Vector2(448, 448), marker, h_name, h_army, h_crest, town_type, has_town, _fog)
 	_hud.button_action.connect(_on_button)
-	_hud.inspect_button_requested.connect(func(slot: int, pos: Vector2):
+	_hud.help_requested.connect(func(text: String):
 		if not _is_modal_active():
-			var info := AdventureInspector.button_hint(slot)
-			_quick_info.show_info(String(info.get("title", "")), String(info.get("body", "")), pos)
-	)
-	_hud.inspect_dismissed.connect(func():
-		_quick_hero_info.hide_info()
-		_quick_town_info.hide_info()
-		_quick_info.hide_info()
+			MessageBox.present(self, text, MessageBox.HOLD)
 	)
 	_hud.pan_requested.connect(_on_minimap_pan)
 	_hud.hero_selected.connect(_set_active_hero)
@@ -835,11 +838,25 @@ func _update_button_states() -> void:
 		return
 	var next_hero_ok := heroes_may_still_move()
 	var move_ok := false
-	if _hero != null and is_instance_valid(_hero) and not _hero.is_moving():
+	if _hero_current() and is_instance_valid(_hero) and not _hero.is_moving():
 		if _hero.has_enough_movement_to_move() and _hero.planned_dest != Vector2i(-1, -1) and _hero.planned_dest != _hero.tile:
 			move_ok = true
 	_hud.set_button_enabled(0, next_hero_ok)
 	_hud.set_button_enabled(1, move_ok)
+
+## Selecting a town leaves no hero to walk, dig or cast (heroes.exe 0x96eea,
+## 0x97b5f).
+func _hero_current() -> bool:
+	return _hero != null and not (_hud != null and _hud.roster_panel != null
+			and _hud.roster_panel.get_selected_kind() == 2)
+
+## A town is selected: the view leaves the hero, and his route is hidden, not
+## forgotten.
+func _leave_hero() -> void:
+	_following = false
+	if _input != null:
+		_input.clear_path()
+	_update_button_states()
 
 func _on_button(action_name: String) -> void:
 	if _ai_running or _pickup_busy or _engage_busy:
@@ -969,7 +986,7 @@ func _on_hero_entered(t: Vector2i, node: Hero) -> void:
 					node.travel_mode == &"sea", node.hero_class)
 			var charged_cost := Pathfinder.current_day_step_cost(
 					raw_cost, straight_cost, node.move_points)
-			node.move_points = maxi(0, node.move_points - charged_cost)
+			node.pay_step(charged_cost, t)
 	_walk_prev_by_node[node] = t
 	if _fog != null:
 		var model: HeroModel = Game.state.human().active() if Game.state != null else Game.player_hero
@@ -990,9 +1007,10 @@ func _on_hero_entered(t: Vector2i, node: Hero) -> void:
 			if node == _hero:
 				_end_engage_hold()
 	var obj := _active_object_at_action(t)
-	if obj is Mine and node == _hero and _astar != null \
+	if obj != null and node == _hero and _astar != null \
 			and _resolver.pending_resource is NeutralStack \
 			and _astar.protecting_stack_at(t) == _resolver.pending_resource:
+		# The monster guarding the cell comes first (0xa87cc..0xa8835).
 		Game.pending_followup_object_id = obj.id
 		return
 	if obj != null:
@@ -1032,7 +1050,7 @@ func _launch_ai_hero_battle(side: int = -1, at_tile: Vector2i = Vector2i(-1, -1)
 	if _audio != null:
 		_audio.play_one_shot("res://assets/art/KILLFADE.wav")
 	_following = false
-	Game.battle_terrain = _map.terrain_at(_hero.tile) if _map != null and _hero != null else "grass"
+	Game.battle.set_field(_map, defender.tile)
 	Game.to_battle(_current_army(), defender.army, defender, &"hero",
 			not ai_player.is_ai and Game.pvp_control_allowed(), ai_player.side, delay)
 	return true
@@ -1062,7 +1080,7 @@ func _engage_pending_attack() -> void:
 	if enemy_side < 0:
 		return
 	_hero.face_towards(target)
-	_hero.move_points = maxi(0, _hero.move_points - cost)
+	_hero.pay_step(cost, target)
 	_persist_hero()
 	# The turn to face the opponent is one frame of sprite swap, and the
 	# battle screen would take over on the very next frame. Hold the map for
@@ -1136,9 +1154,18 @@ func _disembark_pending_boat() -> void:
 		_fog.reveal(shore_tile, REVEAL_RADIUS + (model.sight_bonus if model != null else 0))
 	_persist_mover(_hero)
 	_update_ui()
-	var obj := _active_object_at_action(shore_tile)
-	if obj != null:
-		_resolver.visit(obj)
+	# A monster beside the landing attacks at once (heroes.exe 0xb2766).
+	var guard := _astar.protecting_stack_at(shore_tile)
+	if guard == null:
+		return
+	_resolver.set_pending(guard, 0, guard.action_tile)
+	if fade == null:
+		_resolver.collect_pending()
+		return
+	_begin_engage_hold()
+	fade.finished.connect(func():
+		_end_engage_hold()
+		_resolver.collect_pending())
 
 func _on_hero_arrived() -> void:
 	if _pending_board_tile != Vector2i(-1, -1):
@@ -1265,9 +1292,7 @@ func _wire_resolver() -> void:
 			_input.clear_path(),
 		func() -> AdventureHud: return _hud,
 		_update_ui,
-		func() -> void:
-			if _turns != null:
-				_turns.check_game_over(),
+		func() -> bool: return _turns != null and _turns.check_game_over(),
 		_handle_player_hero_death,
 		func() -> PlayerState:
 			if Game.state == null:
@@ -1291,7 +1316,6 @@ func _wire_resolver() -> void:
 					p.defeat_hero(p.active(), Game.rng, Game.state.hero_pool if Game.state != null else null),
 		teleport_hero,
 		occupied_hero_tiles,
-		func() -> void: pass,
 		func() -> void:
 			if Game.state == null:
 				return
@@ -1351,8 +1375,6 @@ func _on_next_hero() -> void:
 	if _hero != null and _hero.is_moving():
 		stop_active_hero()
 		return
-	if not heroes_may_still_move():
-		return
 	_cycle_next_hero()
 
 func _cycle_next_hero() -> void:
@@ -1364,10 +1386,12 @@ func _on_next_town() -> void:
 
 func _cycle_next_town() -> void:
 	if _hero_selection.cycle_next_town(_map, _hud, _cam):
-		_following = false
+		_leave_hero()
 
 func _on_town_selected(town: TownObject) -> void:
-	_hero_selection.on_town_selected(town, _hud, _on_town_double_clicked)
+	_leave_hero()
+	_hero_selection.on_town_selected(town, _hud, _on_town_double_clicked, _cam)
+	_update_button_states()
 
 func _on_town_double_clicked(town: TownObject) -> void:
 	_following = false
@@ -1376,9 +1400,6 @@ func _on_town_double_clicked(town: TownObject) -> void:
 func _on_hero_double_clicked() -> void:
 	_hero_selection.on_hero_double_clicked(_current_army)
 
-func _on_hero_selected() -> void:
-	_hero_selection.on_hero_selected(_hud)
-
 func _on_roster_town_selected() -> void:
 	if _engage_busy:
 		return
@@ -1386,7 +1407,7 @@ func _on_roster_town_selected() -> void:
 		stop_active_hero()
 		return
 	if _hero_selection.on_roster_town_selected(_map, _hud, _cam):
-		_following = false
+		_leave_hero()
 
 func _on_open_selected() -> void:
 	_hero_selection.on_open_selected(_hud, _current_army)
@@ -1402,6 +1423,12 @@ func _get_hero_at(tile: Vector2i) -> Dictionary:
 
 func _get_town_at(tile: Vector2i) -> TownObject:
 	return _hero_selection.get_town_at(tile, _map, _fog)
+
+## Bring the view back to the current hero, as opening his spell book does.
+func follow_hero() -> void:
+	_following = true
+	if _hero != null and _cam != null:
+		_cam.center_on(_hero.center())
 
 func occupied_hero_tiles() -> Array:
 	return _hero_selection.occupied_hero_tiles(_ai)
@@ -1485,6 +1512,8 @@ func _count_obelisks() -> int:
 	return _menus.count_obelisks(_map)
 
 func _on_dig() -> void:
+	if not _hero_current():
+		return
 	_menus.on_dig(self, _map, _hero, _audio, _turns, _persist_hero, _update_ui)
 
 func _open_adventure_options() -> void:
@@ -1493,7 +1522,7 @@ func _open_adventure_options() -> void:
 	_menus.open_adventure_options(self,
 		func(): _open_puzzle_map(),
 		func(): _open_view_world(),
-		func(): if _spells != null: _spells.open_spellbook(),
+		func(): if _spells != null and _hero_current(): _spells.open_spellbook(),
 		func(): _on_dig())
 
 func _open_view_world() -> void:

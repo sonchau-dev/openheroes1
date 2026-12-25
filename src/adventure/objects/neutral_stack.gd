@@ -10,35 +10,15 @@ var random_stack_id: int = -1
 # count and the joinable flag are rolled at game start like a random class.
 var random_unit: String = ""
 var joinable: bool = false
-var fought_before: bool = false
 var authored_fixed: bool = false
 # `consumed` is the base MapObject field; base save_state()/
 # apply_state() already persist it, so no override is needed here anymore.
 
-# Native mons32 placeholders are MON (B8=191), followed by MON 1..5
-# (B8=195..199).  The numbered markers are ascending strength classes; the
-# fifth class combines native creature levels 5 and 6.  A previous HOMM2-style
-# four-band table treated 195 as unrestricted, which let Claw's weakest guards
-# roll Dragons and other end-game creatures.
-const RANDOM_ANY := 191
-const RANDOM_LEVEL_FIRST := 195
-const RANDOM_LEVEL_LAST := 199
-const CREATURES_BY_LEVEL := {
-	195: ["peasant", "goblin", "sprite", "centaur", "rogue"],
-	196: ["archer", "orc", "dwarf", "gargoyle"],
-	197: ["pikeman", "wolf", "elf", "griffin", "nomad"],
-	198: ["swordsman", "ogre", "druid", "minotaur", "ghost"],
-	199: ["cavalry", "troll", "unicorn", "hydra", "paladin", "cyclops",
-		"phoenix", "dragon", "genie"],
-}
-const ALL_CREATURES := [
-	"peasant", "goblin", "sprite", "centaur", "rogue",
-	"archer", "orc", "dwarf", "gargoyle",
-	"pikeman", "wolf", "elf", "griffin", "nomad",
-	"swordsman", "ogre", "druid", "minotaur", "ghost",
-	"cavalry", "troll", "unicorn", "hydra", "paladin", "cyclops",
-	"phoenix", "dragon", "genie",
-]
+# The map file's random-monster classes (MON, MON 1..4). heroes.exe draws a
+# creature until its rating (data/creatures/join_power.json) lies strictly
+# between the class's two bounds (0x834b5..0x83519).
+const RANDOM_BOUNDS := {191: [80, 2000], 195: [0, 400], 196: [80, 1000],
+	197: [500, 2500], 198: [2000, 100000]}
 # Native wandering-stack ranges (data/knowledge_base/diplomacy.md).  Counts
 # depend on the selected creature, not merely on its strength class.
 const COUNT_RANGES := {
@@ -58,16 +38,21 @@ const COUNT_RANGES := {
 func is_armed() -> bool:
 	return not consumed and army != null and not army.is_empty()
 
+## The creatures a random-monster class can turn into.
+static func random_units(stack_id: int) -> Array:
+	var bounds: Array = RANDOM_BOUNDS[stack_id]
+	return COUNT_RANGES.keys().filter(func(unit: String) -> bool:
+		var power := ArmyStrength.unit_power(unit)
+		return power > bounds[0] and power < bounds[1])
+
 func resolve_random(rng: RandomNumberGenerator) -> void:
 	if is_armed():
 		return
 	var unit := random_unit
 	if unit == "" or not COUNT_RANGES.has(unit):
-		if random_stack_id != RANDOM_ANY \
-				and (random_stack_id < RANDOM_LEVEL_FIRST or random_stack_id > RANDOM_LEVEL_LAST):
+		if not RANDOM_BOUNDS.has(random_stack_id):
 			return
-		var units: Array = ALL_CREATURES if random_stack_id == RANDOM_ANY \
-			else CREATURES_BY_LEVEL[random_stack_id]
+		var units := random_units(random_stack_id)
 		unit = String(units[rng.randi_range(0, units.size() - 1)])
 	var amount: Array = COUNT_RANGES[unit]
 	army = ArmyData.new()
@@ -75,18 +60,19 @@ func resolve_random(rng: RandomNumberGenerator) -> void:
 	# KB diplomacy.md: on save generation, wandering stacks without an authored
 	# count are assigned joinable or non-joinable (except ghosts, which never
 	# join). A DOS save keeps the flag as bit 0x80 of the cell's count byte.
+	# heroes.exe 0x7aeb9: random(0, 99) <= 25, which its generator, 7 bits wide,
+	# makes 52 chances in 128.
 	if unit != "ghost":
-		joinable = (rng.randi_range(0, 1) == 1)
+		joinable = rng.randi_range(0, 127) % 100 <= 25
 
 ## KB diplomacy.md: A neutral stack offers to join if:
-## - It has not already fought (fought_before == false)
 ## - It was not authored with a fixed/custom count (authored_fixed == false)
 ## - It rolled joinable == true
 ## - It is not a Ghost stack (ghosts never join)
 ## - The visiting army has a free slot or already has the same creature
 ## - The visiting army's total power exceeds the stack's power by more than 1.75x
 func can_offer_join(visiting_army: ArmyData) -> bool:
-	if not is_armed() or not joinable or fought_before or authored_fixed:
+	if not is_armed() or not joinable or authored_fixed:
 		return false
 	if army == null or army.slots.is_empty():
 		return false
@@ -107,8 +93,6 @@ func save_state() -> Dictionary:
 		d["army"] = army.to_dict()
 	if joinable:
 		d["joinable"] = joinable
-	if fought_before:
-		d["fought_before"] = fought_before
 	if authored_fixed:
 		d["authored_fixed"] = authored_fixed
 	return d
@@ -118,7 +102,6 @@ func apply_state(s: Dictionary) -> void:
 	if s.get("army", null) is Dictionary:
 		army = ArmyData.from_dict(s["army"])
 	joinable = bool(s.get("joinable", false))
-	fought_before = bool(s.get("fought_before", false))
 	authored_fixed = bool(s.get("authored_fixed", false))
 
 func to_spec() -> Dictionary:
@@ -128,10 +111,10 @@ func to_spec() -> Dictionary:
 		d["random_stack_id"] = random_stack_id
 	if random_unit != "":
 		d["unit"] = random_unit
+	if consumed:
+		d["consumed"] = true
 	if joinable:
 		d["joinable"] = joinable
-	if fought_before:
-		d["fought_before"] = fought_before
 	if authored_fixed:
 		d["authored_fixed"] = authored_fixed
 	return d

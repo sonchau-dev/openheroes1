@@ -187,6 +187,10 @@ func place_boat(id: int, tile: Vector2i, owner: int, direction: int) -> BoatStat
 		return null
 	var actual_id := id if id >= 0 else next_boat_id
 	var boat := BoatState.create(actual_id, tile, owner, direction)
+	for p: PlayerState in players:
+		for h: HeroModel in p.heroes:
+			if id >= 0 and h.carried_boat_id == id:
+				boat.last_hero = h.hero_name
 	boats.append(boat)
 	next_boat_id = maxi(next_boat_id, actual_id + 1)
 	return boat
@@ -261,62 +265,29 @@ func advance_day(objects: Array = [], rng: RandomNumberGenerator = null, map: Ma
 		p.identify_hero_active = false
 		for town_model: TownModel in p.towns:
 			town_model.built_today = false
-		p.treasury_gold += p.daily_income
-		# Every living carrier pays artifact income to the owning kingdom.
-		# Duplicate income artifacts deliberately stack in HeroModel.
-		for hero: HeroModel in p.heroes:
-			p.treasury_gold += hero.daily_gold_bonus()
-		for o in objects:
-			if o is Mine and (o as Mine).owner == p.side:
-				p.add_resources((o as Mine).daily_yield())
-			elif o is DragonCity and (o as DragonCity).owner == p.side:
-				p.add_resources((o as DragonCity).daily_yield())
+		p.day_income = p.income(objects, day - 1)
+		p.add_resources(p.day_income)
 	var new_week := is_first_day_of_week()
 	if new_week:
+		# The weekly pass (heroes.exe 0x7fc84) runs first, then the month's (0x800f2).
+		# A month's first week is always ordinary, so one event holds either roll.
 		var new_month := is_first_day_of_month()
-		if new_month:
-			last_week_event = roll_month_event(rng)
-			var kind := String(last_week_event.get("kind", "ordinary"))
-			if kind == "plague":
-				for p: PlayerState in players:
-					for town_model: TownModel in p.towns:
-						for u: String in town_model.available.keys():
-							town_model.available[u] = int(town_model.available[u] / 2)
-				# Plague halves town dwellings only. heroes.exe grows the map's
-				# dwellings every week (0x7fec2) before it rolls the month.
-				for o in objects:
-					if o is Dwelling and not (o as Dwelling).consumed:
-						if not is_dwelling_occupied(o as Dwelling):
-							(o as Dwelling).weekly_grow(rng)
-			else:
-				var bonus_unit := String(last_week_event.get("unit", ""))
-				for p: PlayerState in players:
-					var p_ai_level := p.ai_level if p.is_ai else 0
-					for town_model: TownModel in p.towns:
-						_grow(town_model, "", p_ai_level)
-						if kind == "creature" and bonus_unit != "" and town_model.available.has(bonus_unit):
-							town_model.available[bonus_unit] = int(town_model.available[bonus_unit]) * 2
-				for o in objects:
-					if o is TownObject and (o as TownObject).owner < 0:
-						TownObject.replenish_neutral_garrison(o as TownObject, rng)
-					elif o is Dwelling and not (o as Dwelling).consumed:
-						if not is_dwelling_occupied(o as Dwelling):
-							(o as Dwelling).weekly_grow(rng)
-				if kind == "creature" and bonus_unit != "" and map != null:
-					spawn_month_creatures(map, bonus_unit, rng)
-		else:
-			last_week_event = roll_week_event(rng)
-			var bonus_unit := String(last_week_event.get("unit", ""))
-			for p: PlayerState in players:
-				var p_ai_level := p.ai_level if p.is_ai else 0
-				for town_model: TownModel in p.towns:
-					_grow(town_model, bonus_unit, p_ai_level)
-			for o in objects:
-				if o is TownObject and (o as TownObject).owner < 0:
-					TownObject.replenish_neutral_garrison(o as TownObject, rng)
-				elif o is Dwelling and not (o as Dwelling).consumed:
-					if not is_dwelling_occupied(o as Dwelling):
-						(o as Dwelling).weekly_grow(rng)
+		last_week_event = roll_month_event(rng) if new_month else roll_week_event(rng)
+		var unit := String(last_week_event.get("unit", ""))
+		var plague := String(last_week_event.get("kind", "")) == "plague"
+		for p: PlayerState in players:
+			for town_model: TownModel in p.towns:
+				_grow_town(town_model, new_month, plague, unit, p.ai_level if p.is_ai else 0)
+		for o in objects:
+			if o is TownObject and (o as TownObject).owner < 0:
+				if (o as TownObject).neutral_town != null:
+					_grow_town((o as TownObject).neutral_town, new_month, plague, unit)
+				TownObject.replenish_neutral_garrison(o as TownObject, rng)
+			elif o is Dwelling and not (o as Dwelling).consumed:
+				if not is_dwelling_occupied(o as Dwelling):
+					(o as Dwelling).weekly_grow(rng)
+		if new_month and unit != "" and map != null:
+			spawn_month_creatures(map, unit, rng)
 		# Each new week re-rolls every windmill's resource (0x7feea).
 		for o in objects:
 			if o is WeeklyPickup and rng != null:
@@ -398,8 +369,7 @@ func spawn_month_creatures(map: MapData, unit: String, rng: RandomNumberGenerato
 				var amount: Array = NeutralStack.COUNT_RANGES.get(unit, [10, 20])
 				var count: int = rng.randi_range(int(amount[0]), int(amount[1]))
 				s.army.add(unit, count)
-				s.joinable = (rng.randi_range(0, 1) == 1) if unit != "ghost" else false
-				s.fought_before = false
+				# joinable stays false: the original writes the bare count (0x802fe).
 				s.authored_fixed = false
 				map.add_object(s)
 				last_spawned_neutrals.append(s)
@@ -433,7 +403,6 @@ func restore_spawned_neutral_stacks(map: MapData) -> void:
 					s.army.add(String(row[0]), int(row[1]))
 		s.random_stack_id = int(spec.get("random_stack_id", -1))
 		s.joinable = bool(spec.get("joinable", false))
-		s.fought_before = bool(spec.get("fought_before", false))
 		s.authored_fixed = bool(spec.get("authored_fixed", false))
 		s.consumed = bool(spec.get("consumed", false))
 		map.add_object(s)
@@ -442,19 +411,31 @@ func restore_spawned_neutral_stacks(map: MapData) -> void:
 func end_turn(objects: Array = [], _player_side: int = 0) -> bool:
 	return advance_day(objects)
 
+## A new week in one town, neutral ones included (heroes.exe 0x7fcfe), and what a
+## new month does to its creatures (0x80167): plague takes the week's growth back
+## and halves the rest, a creature month doubles that creature.
+func _grow_town(t: TownModel, new_month: bool, plague: bool, unit: String, ai_level: int = 0) -> void:
+	_grow(t, "" if new_month else unit, ai_level)
+	if plague:
+		for u: String in t.available:
+			t.available[u] = maxi(0, int(t.available[u]) - _growth(t, u)) / 2
+	elif new_month and t.available.has(unit):
+		t.available[unit] = int(t.available[unit]) * 2
+
+func _growth(t: TownModel, unit: String) -> int:
+	return int((TownModel._recruit_data(t.faction).get(unit, {}) as Dictionary).get("growth", 0)) \
+			+ (2 if t.built.has("well") else 0)
+
 ## Weekly growth: only BUILT dwellings produce (KB castles.md), +2 each when
 ## the town has a Well. Keyed on built, not available — a newly built dwelling
 ## adds its unit key here on its first new week.
 func _grow(t: TownModel, bonus_unit: String = "", ai_level: int = 0) -> void:
-	var rec := TownModel._recruit_data(t.faction)
-	var bonus := 2 if t.built.has("well") else 0
 	var mult := TownModel.ai_growth_multiplier(ai_level)
 	for id: String in t.built.keys():
 		var unit := String(BuildingCatalog.entry(id, t.faction).get("unit", ""))
 		if unit == "":
 			continue
-		var growth := int((rec.get(unit, {}) as Dictionary).get("growth", 0))
-		var effective_growth := int(floor(float(growth + bonus) * mult))
+		var effective_growth := int(floor(float(_growth(t, unit)) * mult))
 		var creature_week_bonus := 5 if unit == bonus_unit else 0
 		t.available[unit] = int(t.available.get(unit, 0)) + effective_growth \
 				+ creature_week_bonus

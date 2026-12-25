@@ -63,7 +63,7 @@
   },
 
   "route_value": {
-    "_comment": "RV = trunc(V / (f + v_offset)) + trunc(p_weight x P / (f + p_offset)), f from d = route cost / max move: the first bracket with d above 'above' gives d x factor, d itself at most 1; at sea f = 0.5 + 0.5 d and a water target adds sea_bonus. Then RV x (noise_base + random(noise_lo..noise_hi)) / 100. The previous destination gets x dest_factor, + 1 when more than dest_near tiles away. A teammate's tile or a tile already targeted by another living teammate hero (unless it is a town or enemy hero, heroes.exe 0x6a902..0x6a96f) scores teammate (-2000), a tile that is no candidate unsuitable.",
+    "_comment": "RV = trunc(V / (f + v_offset)) + trunc(p_weight x P / (f + p_offset)), f from d = route cost / max move: the first bracket with d above 'above' gives d x factor, d itself at most 1; at sea f = 0.5 + 0.5 d and a landing cell adds sea_bonus (heroes.exe 0x6af02). Then RV x (noise_base + random(noise_lo..noise_hi)) / 100. The previous destination gets x dest_factor, + 1 when more than dest_near tiles away. A teammate's tile or a tile already targeted by another living teammate hero (unless it is a town or enemy hero, heroes.exe 0x6a902..0x6a96f) scores teammate (-2000), a tile that is no candidate unsuitable.",
     "brackets": [
       {"above": 5, "factor": 3.0},
       {"above": 4, "factor": 2.5},

@@ -39,10 +39,18 @@ static func modifier(attack: int, defense: int) -> float:
 	var step := 1.1 if difference > 0 else 0.9
 	return clampf(pow(step, absi(difference)), _min_clamp, _max_clamp)
 
-## `base_damage` is the sum of the independently rolled damage values for all
-## creatures in the attacking stack.
-static func compute_base(base_damage: int, attack: int, defense: int) -> int:
-	return maxi(1, int(round(float(base_damage) * modifier(attack, defense))))
+## The rolled damage of the whole stack times the modifier, in the 32-bit
+## floats heroes.exe keeps it in (0x90b65).
+static func scaled(base_damage: int, attack: int, defense: int) -> float:
+	return _f32(float(base_damage) * _f32(modifier(attack, defense)))
+
+## `factor` doubles or halves for luck and a shooter's melee. All of it is
+## rounded once, at the end (0x90b5e..0x90bf0).
+static func compute_base(base_damage: int, attack: int, defense: int, factor := 1.0) -> int:
+	return maxi(1, int(scaled(base_damage, attack, defense) * factor + 0.5))
+
+static func _f32(value: float) -> float:
+	return PackedFloat32Array([value])[0]
 
 ## Apply the native final per-stack/per-target bounds after every other damage
 ## modifier and replacement ability has resolved.

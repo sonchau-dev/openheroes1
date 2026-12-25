@@ -60,7 +60,11 @@ static func transpose(out: Dictionary) -> Dictionary:
 		if obj.has("_obstacles"):
 			obj["_obstacles"] = (obj["_obstacles"] as Array).map(_swap)
 	for player: Dictionary in out.get("players", []):
-		player["heroes"] = (player.get("heroes", []) as Array).map(_swap)
+		player["heroes"] = (player.get("heroes", []) as Array).map(func(at: Variant) -> Variant:
+			if at is Dictionary:
+				at["tile"] = _swap(at["tile"])
+				return at
+			return _swap(at))
 	for decor: Dictionary in out.get("decor", []):
 		decor["tile"] = _swap(decor["tile"])
 		if decor.has("blocks"):
@@ -162,11 +166,9 @@ static func _xy(value: Variant) -> Vector2i:
 
 ## Corrections that the cell data cannot express.
 ##
-## Note what is deliberately absent: which castle the human wakes up in is not
-## the trailer's first entry, and on a map whose starting castles are all marked
-## random faction the original picks one per game. Three launches of Dragon Pass
-## seated Blue at the east, west and south castle in turn, so pinning a seat
-## there would be a fiction.
+## Which castle a player wakes up in is not one of them: the author's records say
+## so, or the game draws one per run (three launches of Dragon Pass seated Blue at
+## the east, west and south castle in turn).
 static func apply_fixups(out: Dictionary, stem: String) -> Dictionary:
 	if stem == "camp3":
 		# The Eye of Goros is campaign-only executable metadata, not a visible
@@ -174,28 +176,6 @@ static func apply_fixups(out: Dictionary, stem: String) -> Dictionary:
 		# campaign play depending on the CMP and EXE files at run time. The tile
 		# is rolled per game (UltimatePlacement); a fixed one sat in a forest.
 		out["ultimate_artifact"] = {"artifact": "book_of_omniscience"}
-	if stem != "aes31000":
-		return out
-
-	# Claw's four authored seats are all playable, but Blue starts at the
-	# southern castle rather than the trailer's first, north-west one.
-	var south := [37, 51]
-	var northern := [[24, 26], [37, 26], [50, 26]]
-	var players: Array = [{"side": 0, "human": true, "heroes": [south.duplicate()],
-		"color": 0}]
-	for i in northern.size():
-		players.append({"side": i + 1, "human": false,
-			"heroes": [(northern[i] as Array).duplicate()], "color": i + 1})
-	out["players"] = players
-
-	for obj: Dictionary in out.get("objects", []):
-		if String(obj.get("type", "")) != "town":
-			continue
-		var tile: Array = obj.get("tile", [])
-		if tile == south:
-			obj["owner"] = 0
-		elif northern.has(tile):
-			obj["owner"] = northern.find(tile) + 1
 	return out
 
 

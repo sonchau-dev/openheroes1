@@ -22,6 +22,8 @@ const DWELLING_BIT := 7
 const KIND_BUILDING := 0
 const KIND_HERO := 1
 const KIND_CREATURE := 2
+## Player +0xd5 as every new run loads it (DATA\origdata.bin, 0x7832a).
+const FIRST_INCOME := {"gold": 500}
 const RESOURCES := ["wood", "mercury", "ore", "sulfur", "crystal", "gems", "gold"]
 
 ## What a buy needs from the adventure map. Callables keep the scoring free of
@@ -113,11 +115,13 @@ static func cost_eq(cost: Dictionary, worth: Dictionary) -> int:
 	return int(sum)
 
 ## heroes.exe 0x73c74: 1 - 0.15 per day of waiting for the scarcest resource.
+## All seven are asked, so one the naval hold left below zero counts as short
+## even for a cost without it (0x73cce).
 static func affordability(cost: Dictionary, stock: Dictionary, income: Dictionary) -> float:
 	var a: Dictionary = rules().get("affordability", {})
 	var days := 0
-	for res: String in cost:
-		var need := int(cost[res])
+	for res: String in RESOURCES:
+		var need := int(cost.get(res, 0))
 		var have := int(stock.get(res, 0))
 		if need <= have:
 			continue
@@ -267,10 +271,15 @@ static func creature_options(ai: PlayerState, town_index: int, econ: Dictionary,
 			if _creature_faction(unit) == hero.hero_class:
 				b = int(b * _f32(float(c.get("class_bonus", 1.1))))
 			if unit in heavy:
-				b = int(b * _heavy_factor(hero.army, heavy, c))
+				b = int(b * _heavy_factor([hero.army], heavy, c))
 			b = int(b * (float(econ.get("b1", 0.0)) + float(c.get("b1_offset", 0.66))))
 		if unit in heavy:
-			b = int(b * _heavy_factor(town.army, heavy, c))
+			# 0x70407 goes on from the hero's count (0x7036f), so his stacks
+			# weigh on both factors.
+			var armies: Array = [town.army]
+			if hero != null:
+				armies.append(hero.army)
+			b = int(b * _heavy_factor(armies, heavy, c))
 		var late: Dictionary = rules().get("late_term", {})
 		b = int(b * pow(_late() + float(late.get("creature_base", 0.96)), float(late.get("creature_power", 3))))
 		var unit_cost := _unit_cost(town, unit)
@@ -297,12 +306,13 @@ static func _unit_cost(town: TownModel, unit: String) -> Dictionary:
 	cost["gold"] = town.cost_of(unit)
 	return cost
 
-static func _heavy_factor(army: ArmyData, heavy: Array, c: Dictionary) -> float:
+static func _heavy_factor(armies: Array, heavy: Array, c: Dictionary) -> float:
 	var count := 0
-	if army != null:
-		for s: Dictionary in army.slots:
-			if String(s.unit) in heavy:
-				count += 1
+	for army: ArmyData in armies:
+		if army != null:
+			for s: Dictionary in army.slots:
+				if String(s.unit) in heavy:
+					count += 1
 	return float(c.get("heavy_base", 1.18)) - float(c.get("heavy_per_stack", 0.06)) * count
 
 ## Faction of a town creature by its native id (six per faction, in the hero
@@ -335,9 +345,14 @@ static func hero_raw(ai: PlayerState, town: TownModel, hero: HeroModel, econ: Di
 	var eq := cost_eq(cost, econ.get("worth", {}))
 	return float(value) / float(eq) if eq > 0 else 0.0
 
-static func hero_cap(players_left: int) -> int:
+static func hero_cap(players_left: int, towns: int) -> int:
 	var h: Dictionary = rules().get("heroes", {})
-	return int(h.get("cap_two_players", 4)) if players_left == 2 else int(h.get("cap", 3))
+	var cap := int(h.get("cap", 3))
+	for left: float in h.get("cap_players_left", []):
+		cap += int(players_left == int(left))
+	for count: float in h.get("cap_towns", []):
+		cap += int(towns >= int(count))
+	return cap
 
 ## Garrison share terms per town: [a, b] with b = rating + 400.
 static func _share_terms(ai: PlayerState) -> Array:
@@ -403,7 +418,7 @@ static func choose(ai: PlayerState, ctx: Context) -> Dictionary:
 		if float(pick.score) > float(best.score):
 			best = pick
 		# Tavern heroes.
-		if ai.heroes.size() >= hero_cap(ctx.players_left) or not town.has_castle:
+		if ai.heroes.size() >= hero_cap(ctx.players_left, ai.towns.size()) or not town.has_castle:
 			continue
 		var offered: Array = ctx.tavern.call() if ctx.tavern.is_valid() else []
 		if offered.is_empty():
@@ -440,7 +455,7 @@ static func _hero_score(ai: PlayerState, ctx: Context, town_index: int, raw: flo
 		score -= float(h.get("gate_penalty", 200))
 	score *= _candidate_noise(ctx)
 	var count := ai.heroes.size()
-	var cap := hero_cap(ctx.players_left)
+	var cap := hero_cap(ctx.players_left, ai.towns.size())
 	var gold_income := int((ctx.econ.get("income", {}) as Dictionary).get("gold", 0))
 	if not ctx.hired_today and int(ctx.econ.get("day", 0)) > int(h.get("bonus_after_day", 5)) and score > 0.0:
 		if gold_income >= int(h.get("income_add", 1250)) and count < cap - 2:
@@ -529,20 +544,23 @@ static func _naval_request(ai: PlayerState, ctx: Context = null) -> Dictionary:
 			_hold(ai, hold, held)
 	return held
 
-## Take `hold` out of the treasury (as much as there is) and add it to `held`.
+## Take `hold` out of the treasury and add it to `held`. A treasury that does not
+## have it goes below zero for the rounds (0x674ed, 0x6759d).
 static func _hold(ai: PlayerState, hold: Dictionary, held: Dictionary) -> void:
-	var taken: Dictionary = {}
 	for res: String in hold:
-		var have := ai.gold() if res == "gold" else int(ai.resources.get(res, 0))
-		taken[res] = mini(have, int(hold[res]))
-		held[res] = int(held.get(res, 0)) + int(taken[res])
-	ai.pay(taken)
+		held[res] = int(held.get(res, 0)) + int(hold[res])
+	ai.pay(hold)
 
 ## Pre-check and buy. False ends the whole buy (the original's saving rule).
 static func _buy(ai: PlayerState, ctx: Context, pick: Dictionary) -> bool:
 	var town_index := int(pick.town)
 	var town: TownModel = ai.towns[town_index]
 	ai.active_town = town_index
+	# The building and creature checks ask for all seven resources (0xd034e,
+	# 0x688bb): below zero after the naval hold, any one refuses every buy.
+	# The hero's asks for gold only (0x68814).
+	if int(pick.kind) != KIND_HERO and _stock(ai).values().any(func(n: Variant) -> bool: return int(n) < 0):
+		return false
 	match int(pick.kind):
 		KIND_BUILDING:
 			# The computer's build (0x75190) pays the guild's price at the level
@@ -565,20 +583,12 @@ static func _buy(ai: PlayerState, ctx: Context, pick: Dictionary) -> bool:
 			return true
 	return false
 
-## Daily income by resource: towns, hero artifacts, owned mines and dragon cities.
-## heroes.exe day-1 quirk: on day 1, the original's income array read 500 gold
-## (RES - Gold 10000 500), then 1000 gold/day from day 2 onwards.
+## The day's income as the original keeps it: what the last new day added to the
+## treasury (player +0xd5, written at 0x7faa6 and 0x8032e), so a mine lost since
+## still counts. Until a run's first new day it is the 500 gold of
+## DATA\origdata.bin (KB.LOG, "RES - Gold 10000 500"), whatever day a campaign
+## mission starts on. Worked out from ownership when no new day recorded it.
 static func income_of(ai: PlayerState, objects: Array, day: int = 2) -> Dictionary:
-	var base_gold := mini(500, ai.daily_income) if day <= 1 else ai.daily_income
-	var out := {"gold": base_gold}
-	for hero: HeroModel in ai.heroes:
-		out["gold"] = int(out["gold"]) + hero.daily_gold_bonus()
-	for o: Variant in objects:
-		var yield_bag: Dictionary = {}
-		if o is Mine and (o as Mine).owner == ai.side:
-			yield_bag = (o as Mine).daily_yield()
-		elif o is DragonCity and (o as DragonCity).owner == ai.side:
-			yield_bag = (o as DragonCity).daily_yield()
-		for res: String in yield_bag:
-			out[res] = int(out.get(res, 0)) + int(yield_bag[res])
-	return out
+	if not ai.day_income.is_empty():
+		return ai.day_income.duplicate()
+	return {"gold": mini(FIRST_INCOME.gold, ai.daily_income)} if day <= 1 else ai.income(objects, day - 1)

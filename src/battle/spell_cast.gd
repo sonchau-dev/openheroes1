@@ -25,25 +25,18 @@ static func cast(state: BattleState, side: int, spell_id: String, target) -> Dic
 	match String(spell.kind):
 		"damage":
 			var targets := _damage_targets(state, spell, side, target)
-			if targets.is_empty():
+			if targets.is_empty() and not _is_field_cell(spell, target):
 				out.reason = "bad_target"; return out
 			for s in targets:
 				if _blocked(s, spell, state.rng):
 					out.resisted.append(s)
 					continue
 				var dmg := int(spell.dmg_per_sp) * sp
-				if s.has_effect("paralyze"):
-					if not s.infinite_retaliation:
-						s.has_retaliated = true
-					s.turn_spent = true
-					state._acted[s] = true
-				elif s.has_effect("blind"):
-					s.turn_spent = true
-					state._acted[s] = true
 				out.hits.append({"stack": s, "damage": dmg, "killed": s.apply_damage(dmg)})
 			out.ok = true
 			# An area spell can kill both armies. winner() reads -1 with no one
-			# alive, which spins the turn loop forever, so the caster loses.
+			# alive, which spins the turn loop forever, so name a side here;
+			# battle.gd then calls the battle a draw.
 			if state.stacks.all(func(st): return not st.is_alive()):
 				state.force_winner(1 - side)
 		"buff", "debuff":
@@ -55,16 +48,14 @@ static func cast(state: BattleState, side: int, spell_id: String, target) -> Dic
 			else:
 				var rounds: int = sp
 				target.apply_spell_effect(spell_id, rounds)
-				if spell_id == "bless":
-					target.eternal_curse = false     # KB 5.4
-				elif spell_id == "paralyze":
-					target.eternal_curse = true      # KB 5.4 hidden property
+				if spell_id == "haste":
+					state.speed_counter = TurnQueue.FASTEST   # 0xc6102
 				out.hits.append({"stack": target, "damage": 0, "killed": 0})
 		"dispel":
 			for s in state.stacks:
 				if s.is_alive() and not s.active_effect.is_empty() \
 						and not s.has_effect("anti_magic"):
-					s.clear_effect()  # eternal_curse survives (KB 5.4)
+					s.clear_effect()
 					out.hits.append({"stack": s, "damage": 0, "killed": 0})
 			out.ok = true
 		"cure":
@@ -107,7 +98,7 @@ static func cast(state: BattleState, side: int, spell_id: String, target) -> Dic
 			})
 			out.ok = true
 		"kill_undead":
-			if not (target is BattleStack) or not target.is_alive() or target.side == side:
+			if not (target is BattleStack) or not target.is_alive():
 				out.reason = "bad_target"; return out
 			if not target.undead:
 				out.reason = "no_effect"; return out
@@ -126,12 +117,21 @@ static func cast(state: BattleState, side: int, spell_id: String, target) -> Dic
 		state.cast_used[side] = true
 	return out
 
-## Stacks a stack-target spell may legally hit — used by battle UI highlight.
+## Whether a player may aim at `target` (heroes.exe 0xc5340): a Dragon and a
+## stack under Anti-Magic cannot be picked. The computer is not held to it.
+static func can_aim(state: BattleState, side: int, spell_id: String, target) -> bool:
+	return not (target is BattleStack and _untouchable(target)) \
+			and target_is_valid(state, side, spell_id, target)
+
+static func _untouchable(s: BattleStack) -> bool:
+	return s.magic_immune or s.has_effect("anti_magic")
+
+## Stacks a player may aim a stack-target spell at.
 static func valid_targets(state: BattleState, side: int, spell_id: String) -> Array:
 	var spell := SpellData.get_spell(spell_id)
-	var alive := state.stacks.filter(func(s): return s.is_alive())
+	var alive := state.stacks.filter(func(s): return s.is_alive() and not _untouchable(s))
 	if String(spell.get("kind", "")) == "kill_undead":
-		return alive.filter(func(s): return s.side != side and s.undead)
+		return alive.filter(func(s): return s.undead)
 	match String(spell.get("target", "")):
 		"own_stack":
 			return alive.filter(func(s): return s.side == side)
@@ -141,16 +141,16 @@ static func valid_targets(state: BattleState, side: int, spell_id: String) -> Ar
 			return alive
 	return []
 
-## Whether the battle UI may commit `target` for this spell. This deliberately
-## excludes resistance/immunity (a legal cast may still be resisted), while
-## rejecting picks the resolver would bounce as bad_target/no_effect.
+## Whether `cast` takes `target` for this spell. A legal cast may still be
+## resisted; picks it would bounce as bad_target/no_effect are rejected.
 static func target_is_valid(state: BattleState, side: int, spell_id: String, target) -> bool:
 	var spell := SpellData.get_spell(spell_id)
 	if spell.is_empty() or String(spell.get("context", "")) != "battle":
 		return false
 	match String(spell.get("kind", "")):
 		"damage":
-			return not _damage_targets(state, spell, side, target).is_empty()
+			return _is_field_cell(spell, target) \
+					or not _damage_targets(state, spell, side, target).is_empty()
 		"buff", "debuff":
 			return target is BattleStack and target.is_alive() and _side_ok(spell, side, target)
 		"dispel", "cure":
@@ -165,9 +165,22 @@ static func target_is_valid(state: BattleState, side: int, spell_id: String, tar
 			return stack.is_alive() and stack.side == side \
 					and _cells_free(state, stack, target.dest)
 		"kill_undead":
-			return target is BattleStack and target.is_alive() \
-					and target.side != side and target.undead
+			return target is BattleStack and target.is_alive() and target.undead
 	return false
+
+## Fireball and Meteor Shower may be thrown at any cell, even where they hit
+## nobody (heroes.exe 0xc5500).
+static func _is_field_cell(spell: Dictionary, target) -> bool:
+	return String(spell.target) == "cell_area" and target is Vector2i \
+			and Hex.in_bounds(target.x, target.y)
+
+## Where a stack teleported to `clicked` stands, (-1, -1) when it does not fit.
+static func teleport_anchor(state: BattleState, st: BattleStack, clicked: Vector2i) -> Vector2i:
+	if state.stack_at(clicked) == null:
+		for anchor: Vector2i in st.anchors_for(clicked):
+			if _cells_free(state, st, anchor):
+				return anchor
+	return Vector2i(-1, -1)
 
 static func _side_ok(spell: Dictionary, side: int, s: BattleStack) -> bool:
 	match String(spell.target):

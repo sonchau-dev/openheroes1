@@ -61,8 +61,8 @@ func open(mission: CampaignMission, allow_restart := true, full_screen := false)
 		restart.position = Vector2(180, 234)
 		restart.pressed.connect(func(_action):
 			var game_node: Node = get_node_or_null("/root/Game")
-			if game_node != null and game_node.has_method("restart_campaign_mission"):
-				var err: String = game_node.restart_campaign_mission()
+			if game_node != null and game_node.has_method("replay_campaign_mission"):
+				var err: String = game_node.replay_campaign_mission()
 				if err == "" and game_node.has_method("to_map"):
 					game_node.to_map())
 		root.add_child(restart)

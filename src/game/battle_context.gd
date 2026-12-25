@@ -8,8 +8,8 @@ var _game: Node = null
 const BATTLE_SCENE := "res://src/battle/battle.tscn"
 
 var battle_kind: StringName = &"hero"
-var battlefield_kind: StringName = &"land"
 var battle_terrain: String = "grass"
+var battle_horizon: String = ""
 var battle_opponent_is_human: bool = false
 var battle_opponent_world_side: int = -1
 var last_winner: int = -1
@@ -36,6 +36,9 @@ var pending_day_advance: bool = false
 var pending_defeat: bool = false
 var pending_defeat_message: String = ""
 var saved_player_army: ArmyData = null
+## [hero name, town object id, day] of the last town a computer hero took from
+## a human in battle.
+var taken_from_human: Array = []
 
 func _init(game_node: Node = null) -> void:
 	_game = game_node
@@ -46,8 +49,8 @@ var game: Node:
 
 func reset() -> void:
 	battle_kind = &"hero"
-	battlefield_kind = &"land"
 	battle_terrain = "grass"
+	battle_horizon = ""
 	battle_opponent_is_human = false
 	battle_opponent_world_side = -1
 	last_winner = -1
@@ -66,6 +69,15 @@ func reset() -> void:
 	pending_defeat = false
 	pending_defeat_message = ""
 	saved_player_army = null
+	taken_from_human = []
+
+## The battlefield is the attacked side's cell, never the attacker's: a monster's
+## or a site's own, the defending hero's, a town's gate (heroes.exe 0xb7220).
+func set_field(map: MapData, cell: Vector2i) -> void:
+	var field := BattlefieldGround.field_at(map, cell) if map != null \
+			else {"terrain": "grass", "horizon": ""}
+	battle_terrain = field.terrain
+	battle_horizon = field.horizon
 
 func to_battle(player: ArmyData, enemy: ArmyData, enemy_hero_model: HeroModel = null,
 		kind: StringName = &"hero", opponent_is_human: bool = false,
@@ -80,11 +92,6 @@ func to_battle(player: ArmyData, enemy: ArmyData, enemy_hero_model: HeroModel = 
 	battle_opponent_world_side = opponent_world_side
 	last_battle_outcome = &""
 	last_battle_wipeout = false
-	battlefield_kind = &"ship" if kind != &"town" and (
-			(g != null and g.player_hero != null and g.player_hero.travel_mode == &"sea") or
-			(enemy_hero_model != null and enemy_hero_model.travel_mode == &"sea")) else &"land"
-	if battle_terrain == "":
-		battle_terrain = "grass"
 	battle_scene_hold = delay
 	if g != null and g.is_inside_tree():
 		if delay > 0.0:
@@ -251,6 +258,15 @@ func human_battle_side() -> int:
 			return 1
 	return 0
 
+## The side defending a town, walled or not, or -1.
+func town_battle_side() -> int:
+	return 1 if pending_town_battle_side >= 0 or pending_town_battle_id >= 0 else -1
+
+## The side that started the battle. A town's attacker is always on the left;
+## in the open the human is, so a computer hero that attacked is on the right.
+func attacker_battle_side() -> int:
+	return 1 if pending_ai_battle and pending_day_advance and town_battle_side() < 0 else 0
+
 ## Castle art follows the besieged town's own type, whoever owns it.
 func siege_faction() -> int:
 	if pending_town_battle_id >= 0:
@@ -304,14 +320,6 @@ func consume_battle_xp() -> void:
 			hm.grant_experience(last_battle_xp, g.rng)
 	last_battle_xp = 0
 
-func clear_hero_battle_modifiers(hero: HeroModel) -> void:
-	if hero == null:
-		return
-	for visit: Dictionary in hero.consume_battle_modifiers():
-		_clear_battle_booster_visit(
-				int(visit.get("object_id", -1)),
-				int(visit.get("hero_id", -1)))
-
 func complete_battle_lifetimes() -> void:
 	var g := game
 	if g == null:
@@ -322,20 +330,4 @@ func complete_battle_lifetimes() -> void:
 	if g.enemy_hero != null and not participants.has(g.enemy_hero):
 		participants.append(g.enemy_hero)
 	for hero: HeroModel in participants:
-		clear_hero_battle_modifiers(hero)
-
-func _clear_battle_booster_visit(object_id: int, hero_id: int) -> void:
-	var g := game
-	if g == null or object_id < 0 or not g.map_object_state.has(object_id):
-		return
-	var saved: Dictionary = g.map_object_state[object_id].duplicate(true)
-	var raw_visits: Variant = saved.get("visited_by", [])
-	if not raw_visits is Array:
-		return
-	var visited_by: Array = raw_visits
-	visited_by.erase(hero_id)
-	if visited_by.is_empty():
-		saved.erase("visited_by")
-	else:
-		saved["visited_by"] = visited_by
-	g.map_object_state[object_id] = saved
+		hero.consume_battle_modifiers()

@@ -5,6 +5,8 @@ extends Control
 ## The five army cells reflow into two rows: at most two beside the crest and
 ## at most three along the bottom.
 
+signal inspect_requested   # a right-click on the panel
+
 const STONE := UiKit.ART + "stonback/0000.png"
 const CREST := UiKit.ART + "smcrest/%04d.png"   # small crest (25x25): id = color*4 + class
 const MONS32 := UiKit.ART + "mons32/%04d.png"
@@ -164,6 +166,10 @@ func _has_point(point: Vector2) -> bool:
 func _gui_input(event: InputEvent) -> void:
 	if not show_details:
 		return
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+		if _rect.has_point(event.position):
+			inspect_requested.emit()
+			accept_event()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if _rect.has_point(event.position):
 			cycle_view()

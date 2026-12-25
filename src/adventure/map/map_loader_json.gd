@@ -68,6 +68,7 @@ static func load_map(path: String, force_human_side: int = -1) -> MapData:
 	md.description = String(data.get("description", ""))
 	md.map_difficulty = clampi(int(data.get("map_difficulty", 0)), 0, 3)
 	md.size = clampi(int(data.get("size", 0)), 0, 2)
+	md.native_seats = String(data.get("native_seats", ""))
 	for count in data.get("supported_human_counts", []):
 		var n := int(count)
 		if n >= 1 and n <= 4 and not md.supported_human_counts.has(n):
@@ -199,21 +200,22 @@ static func load_map(path: String, force_human_side: int = -1) -> MapData:
 			md.zone_sprites[tile] = true
 
 	# Optional native object cells (B8 != 0, scenery included): the creature-month
-	# spawn skips them (heroes.exe 0x8026b).
+	# spawn skips them (heroes.exe 0x8026b), a right-click names them.
 	var cells_v: Variant = data.get("object_cells", null)
 	if cells_v != null:
 		if not (cells_v is Array):
 			push_error("MapLoaderJson: %s: object_cells must be an array" % path)
 			return null
 		for raw: Variant in cells_v:
-			if not (raw is Array) or (raw as Array).size() != 2:
+			if not (raw is Array) or not (raw as Array).size() in [2, 4]:
 				push_error("MapLoaderJson: bad object_cells entry %s" % [raw])
 				return null
 			var tile := Vector2i(int(raw[0]), int(raw[1]))
 			if tile.x < 0 or tile.y < 0 or tile.x >= w or tile.y >= h:
 				push_error("MapLoaderJson: object_cells tile %s out of bounds" % [tile])
 				return null
-			md.object_cells[tile] = true
+			# Two numbers: a map converted before the classes were kept.
+			md.object_cells[tile] = Vector2i(int(raw[2]), int(raw[3])) if (raw as Array).size() == 4 else Vector2i.ZERO
 
 	# Optional native cells an object leaves blocked (1) or one-way (0) when it
 	# is taken (heroes.exe 0xb46d8).
@@ -578,8 +580,8 @@ static func _build_object(spec: Dictionary, rng: RandomNumberGenerator) -> MapOb
 			s.army = _army(spec.get("army", []))
 			s.random_stack_id = int(spec.get("random_stack_id", -1))
 			s.random_unit = String(spec.get("unit", ""))
+			s.consumed = bool(spec.get("consumed", false))
 			s.joinable = bool(spec.get("joinable", false))
-			s.fought_before = bool(spec.get("fought_before", false))
 			s.authored_fixed = bool(spec.get("authored_fixed", s.random_stack_id < 0 and s.random_unit == ""
 					and s.army != null and not s.army.is_empty()))
 			s.params = _merged_params(kind, spec)
@@ -599,6 +601,9 @@ static func _build_object(spec: Dictionary, rng: RandomNumberGenerator) -> MapOb
 			tw.town_type = int(spec.get("town_type", 0))
 			tw.owner = int(spec.get("owner", -1))
 			tw.authored_owner = tw.owner
+			tw.slot = int(spec.get("slot", -1))
+			if spec.get("custom", null) is Dictionary:
+				tw.custom = (spec["custom"] as Dictionary).duplicate(true)
 			tw.params = _merged_params(kind, spec)
 			if spec.has("army") and spec["army"] is Array:
 				tw.garrison = _army(spec["army"])

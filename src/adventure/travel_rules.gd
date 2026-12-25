@@ -21,21 +21,16 @@ static func step_kind(map: MapData, grid: PassabilityGrid, state: GameState,
 	if absi(delta.x) > 1 or absi(delta.y) > 1 or delta == Vector2i.ZERO:
 		return INVALID
 	if mode == &"sea":
+		if not grid.can_sail(from, to):
+			return INVALID
 		if map.is_water(to):
-			if state != null and state.boat_at(to) != null:
-				return INVALID
-			if delta.x != 0 and delta.y != 0:
-				if not map.is_water(from + Vector2i(delta.x, 0)) \
-						or not map.is_water(from + Vector2i(0, delta.y)):
-					return INVALID
-			return MOVE
+			return INVALID if state != null and state.boat_at(to) != null else MOVE
 		# heroes.exe 0x87a98, 0xa89f2: a hero at sea lands only on coast, and
-		# a hero ashore is not coast, so it cannot be attacked from a boat.
-		if map.is_land(to) and grid.can_enter(from, to) and grid.terminal_at(to) == null \
-				and (state == null or state.hero_at(to) == null):
+		# an object or a hero ashore is not coast.
+		if grid.action_object_at(to) == null and (state == null or state.hero_at(to) == null):
 			return DISEMBARK
 		return INVALID
-	if map.is_water(to):
+	if map.is_water(to) and not grid.wrecks.has(to):
 		if state == null:
 			return INVALID
 		var boat := state.boat_at(to)
@@ -43,9 +38,7 @@ static func step_kind(map: MapData, grid: PassabilityGrid, state: GameState,
 		var sailor := state.hero_at(to) if boat == null else null
 		if boat == null and (sailor == null or sailor.travel_mode != &"sea"):
 			return INVALID
-		var move_dir := Direction.from_delta(delta.x, delta.y)
-		if grid._source_masked.has(from) \
-				and (grid.entry_mask(from) & Direction.bit(move_dir)) == 0:
+		if not grid.can_board(from, to):
 			return INVALID
 		return BOARD if boat != null else ENGAGE
 	return MOVE if grid.can_enter(from, to) else INVALID

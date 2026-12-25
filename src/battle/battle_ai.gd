@@ -6,7 +6,8 @@ extends RefCounted
 ## flyers and the rest, and within a tier the most valuable (count x V) comes
 ## first. `choose` documents each kind of actor. The one hold-back is the
 ## shooter guard (`_guard_on`): while a side has arrows, its walking
-## stacks stand in front of their shooter. No kiting or retreat.
+## stacks stand in front of their shooter. No kiting; the retreat is
+## BattleAIRetreat.
 ## Returns one of:
 ##   {action:"shoot",  target}
 ##   {action:"melee",  target}
@@ -22,8 +23,11 @@ extends RefCounted
 ## guards, then attacks the first stack it can reach among shooters, the rest,
 ## then flyers, and otherwise walks toward the nearest stack in that order.
 static func choose(state: BattleState, actor: BattleStack) -> Dictionary:
-	if actor.has_effect("berserk"):
-		return berserk_action(state, actor)
+	var forced := berserk_action(state, actor)
+	return forced if not forced.is_empty() else own_action(state, actor)
+
+## `choose` without the berserk roll.
+static func own_action(state: BattleState, actor: BattleStack) -> Dictionary:
 	var enemies: Array = []
 	for s: BattleStack in state.stacks:
 		if s.is_alive() and s.side != actor.side:
@@ -45,10 +49,9 @@ static func choose(state: BattleState, actor: BattleStack) -> Dictionary:
 			return {"action": "shoot", "target": nearest}
 		return {"action": "pass"}
 
-	var reach: Dictionary = state.reachable_for(actor)
 	if actor.is_flying():
 		for tier: Array in [tiers.shooters, tiers.flyers, tiers.others]:
-			var hit := _attack_first_reachable(state, actor, _by_value(tier, ghost), reach)
+			var hit := _attack_first_reachable(state, actor, _by_value(tier, ghost))
 			if not hit.is_empty():
 				return hit
 		return {"action": "pass"}
@@ -61,7 +64,7 @@ static func choose(state: BattleState, actor: BattleStack) -> Dictionary:
 		return _engage(state, actor,
 				_guard_action(state, actor, order, _friendly_shooters(state, actor)))
 	for tier: Array in order:
-		var hit := _attack_first_reachable(state, actor, _by_value(tier, ghost), reach)
+		var hit := _attack_first_reachable(state, actor, _by_value(tier, ghost))
 		if not hit.is_empty():
 			return hit
 	return _engage(state, actor, _walk_toward_tiers(state, actor, order))
@@ -113,11 +116,11 @@ static func _target_tiers(enemies: Array) -> Dictionary:
 ## heroes.exe 0xb0059: try each stack in turn and attack the first one with a
 ## free side in reach; a stack with none is dropped and the next one tried.
 static func _attack_first_reachable(state: BattleState, actor: BattleStack,
-		targets: Array, reach: Dictionary) -> Dictionary:
+		targets: Array) -> Dictionary:
 	for e: BattleStack in targets:
 		if state.adjacent(actor, e):
 			return {"action": "melee", "target": e}
-		var dest = _best_melee_dest(state, actor, e, reach)
+		var dest = _melee_dest(state, actor, e)
 		if dest != null:
 			return {"action": "move_melee", "dest": dest, "target": e}
 	return {}
@@ -239,14 +242,19 @@ static func _wall_approach(state: BattleState, actor: BattleStack) -> Dictionary
 ## beside the target, the stack skips. Empty when no route exists, which sends
 ## the caller on to the next tier. The route is the real one around stacks and
 ## walls, so a walker heads through a breach even when that takes it no
-## closer in a straight line, and it always uses its full speed.
+## closer in a straight line, and it always uses its full speed. It leads beside
+## a wide target's position (back) cell, and beside its front cell only when
+## there is none (0xb0720, 0xb0741).
 static func _walk_toward(state: BattleState, actor: BattleStack,
 		target: BattleStack) -> Dictionary:
 	if target == null:
 		return {}
 	if state.adjacent(actor, target):
 		return {"action": "pass"}
-	var route := _route(state, actor, target)
+	var route := _route(state, actor, target, Vector2i(-1, -1), [target.hex])
+	if route.is_empty() and target.wide:
+		route = _route(state, actor, target, Vector2i(-1, -1),
+				[target.hex + Vector2i(target.body_dx(), 0)])
 	if route.is_empty():
 		return {}
 	return {"action": "move", "dest": _walk_end(actor, route)}
@@ -267,11 +275,13 @@ const _ROUTE_ODD := [Vector2i(1, -1), Vector2i(1, 0), Vector2i(1, 1),
 ## heroes.exe 0x87ea0 as 0xb064b and 0xb045c call it: the movement byte is set
 ## to 0x7f for the search, so range is unlimited, and every stack blocks, friend
 ## or foe. Breadth first, first found wins. With a `target` the search ends at
-## the first cell from which the actor stands beside it; without one it ends at
-## `goal`. Returns the anchor cells after the actor's own, empty when there is
-## no route.
+## the first cell from which the actor stands beside it, or beside those of its
+## cells in `beside`; without one it ends at `goal`. Returns the anchor cells
+## after the actor's own, empty when there is no route.
 static func _route(state: BattleState, actor: BattleStack, target: BattleStack,
-		goal := Vector2i(-1, -1)) -> Array:
+		goal := Vector2i(-1, -1), beside: Array = []) -> Array:
+	if target != null and beside.is_empty():
+		beside = target.cells()
 	var blocked := state._movement_blockers(actor, state.occupancy(actor))
 	var prev := {actor.hex: actor.hex}
 	var frontier: Array = [actor.hex]
@@ -280,7 +290,7 @@ static func _route(state: BattleState, actor: BattleStack, target: BattleStack,
 	while head < frontier.size():
 		var cur: Vector2i = frontier[head]
 		head += 1
-		if cur != actor.hex and (state.dest_adjacent(actor, cur, target)
+		if cur != actor.hex and (BattleState.cell_distance(actor.cells_at(cur), beside) == 1
 				if target != null else cur == goal):
 			found = cur
 			break
@@ -309,49 +319,49 @@ static func _front_cell(stack: BattleStack) -> Vector2i:
 			edge = c
 	return edge + Vector2i(dx, 0)
 
-## Select the best landing cell to attack `target` from, strictly deterministic:
-## 1. Minimal path cost in reach[hex]
-## 2. Top-to-bottom row preference (h1.y < h2.y)
-## 3. Horizontal bias towards attacker's approach side (side 1: larger x; side 0: smaller x)
-static func _best_melee_dest(state: BattleState, actor: BattleStack, target: BattleStack, reach: Dictionary) -> Variant:
-	var candidates: Array = []
-	for hex: Vector2i in reach:
-		if state.dest_adjacent(actor, hex, target):
-			candidates.append(hex)
-	if candidates.is_empty():
-		return null
-	candidates.sort_custom(func(h1: Vector2i, h2: Vector2i) -> bool:
-		if not actor.flying:
-			var c1: int = reach[h1]
-			var c2: int = reach[h2]
-			if c1 != c2:
-				return c1 < c2
-		if h1.y != h2.y:
-			return h1.y < h2.y
-		if actor.side == 1:
-			return h1.x > h2.x
-		return h1.x < h2.x
-	)
-	return candidates[0]
+## Where `actor` stands to strike `target` this turn, or null. A walker goes to
+## the first cell its route search finds beside it (0x87ea0, stopping at
+## 0x88052), a flyer to its landing cell.
+static func _melee_dest(state: BattleState, actor: BattleStack, target: BattleStack) -> Variant:
+	if actor.is_flying():
+		return _landing_cell(state, actor, target)
+	var route := _route(state, actor, target)
+	return null if route.is_empty() or route.size() > actor.effective_speed() else route[-1]
 
-## Shooters with shots first, then every other stack, each tier most
-## valuable first (heroes.exe 0x9147c: count x V, the creature table's first
-## field). Equal stacks keep the army-slot order BattleSetup builds (top to
-## bottom). `by_strength` false keeps slot order within each tier, for the
-## siege tower.
-static func _native_target_order(enemies: Array, by_strength := true) -> Array:
-	var shooters: Array = []
-	var others: Array = []
-	for enemy: BattleStack in enemies:
-		if enemy.is_shooter() and enemy.shots > 0:
-			shooters.append(enemy)
-		else:
-			others.append(enemy)
-	if by_strength:
-		shooters = _by_value(shooters)
-		others = _by_value(others)
-	shooters.append_array(others)
-	return shooters
+## The order a flyer tries the sides of its target in (heroes.exe 0xae3f6), as
+## indices into _ROUTE_EVEN/_ROUTE_ODD, keyed by where it comes from: [column,
+## row] against the target's. Straight above or below, the target's row parity
+## decides which of the two facing sides is first.
+const _LANDING_SIDES := {
+	Vector2i(-1, -1): [5, 4, 0, 3, 1, 2], Vector2i(-1, 0): [4, 5, 3, 0, 2, 1],
+	Vector2i(-1, 1): [3, 4, 2, 5, 1, 0], Vector2i(1, -1): [0, 1, 5, 2, 4, 3],
+	Vector2i(1, 0): [1, 0, 2, 5, 3, 4], Vector2i(1, 1): [2, 1, 3, 0, 5, 4]}
+const _LANDING_ABOVE := [[0, 5, 1, 4, 2, 3], [5, 0, 4, 1, 3, 2]]
+const _LANDING_BELOW := [[2, 3, 1, 4, 0, 5], [3, 2, 4, 1, 5, 0]]
+
+## heroes.exe 0xc7bfc: the first free side of the target, the one facing the
+## flyer first. A wide target is tried around its front cell, then its back one.
+## Null when no side is free.
+static func _landing_cell(state: BattleState, actor: BattleStack, target: BattleStack) -> Variant:
+	var reach := state.reachable_for(actor)
+	var around: Array = [target.hex]
+	if target.wide:
+		around.push_front(target.hex + Vector2i(target.body_dx(), 0))
+	for cell: Vector2i in around:
+		var from := (actor.hex - cell).sign()
+		var sides: Array = _LANDING_SIDES[from] if from.x != 0 \
+				else (_LANDING_ABOVE if from.y < 0 else _LANDING_BELOW)[cell.y & 1]
+		var dirs: Array = _ROUTE_ODD if (cell.y & 1) else _ROUTE_EVEN
+		for side: int in sides:
+			var land: Vector2i = cell + dirs[side]
+			if reach.has(land):
+				return land
+			# 0xc79ec: a wide flyer whose front would not fit there puts its front
+			# on the cell instead.
+			var behind := land - Vector2i(actor.body_dx(), 0)
+			if actor.wide and reach.has(behind):
+				return behind
+	return null
 
 ## heroes.exe 0xafd44 picks the highest count x V, the first slot on a tie;
 ## a Ghost's AI uses 0xafded instead, the lowest. Stable, unlike sort_custom.
@@ -390,10 +400,15 @@ static func _nearest(actor: BattleStack, stacks: Array) -> BattleStack:
 ## - a stack beside it: strike the one on a random neighbour cell;
 ## - none, flyer: random field cells until one holds a stack it can reach,
 ##   then fly to it and strike (a wide stack has two cells, so twice the odds);
-## - none, walker (shooters too): one step in a random direction, no strike;
-##   a blocked step loses the turn.
-## Returns the same action-dict shapes as choose().
-static func berserk_action(state: BattleState, actor: BattleStack) -> Dictionary:
+## - none, walker (shooters too): one step in a random direction, no strike.
+## Returns the same action-dict shapes as choose(), or {} when the stack is not
+## berserk or its step is blocked: it then takes an ordinary turn (0xbe7bb).
+## The loop rolls again and again for a stack a player commands, so
+## `commanded` picks among the open steps.
+static func berserk_action(state: BattleState, actor: BattleStack,
+		commanded := false) -> Dictionary:
+	if not actor.has_effect("berserk"):
+		return {}
 	var rng := state.rng
 	var beside := _cells_holding_others(state, actor, _neighbour_cells(actor))
 	if not beside.is_empty():
@@ -405,20 +420,22 @@ static func berserk_action(state: BattleState, actor: BattleStack) -> Dictionary
 			all_cells.append_array(s.cells())
 		var targets: Array = []
 		for c: Vector2i in _cells_holding_others(state, actor, all_cells):
-			if _best_melee_dest(state, actor, state.stack_at(c), reach) != null:
+			if _melee_dest(state, actor, state.stack_at(c)) != null:
 				targets.append(c)
 		if targets.is_empty():
 			return {"action": "pass"}
 		var target := state.stack_at(targets[rng.randi() % targets.size()])
 		return {"action": "move_melee", "target": target,
-				"dest": _best_melee_dest(state, actor, target, reach)}
-	var dest := Hex.strike_step(actor.hex, rng.randi() % 6)
-	if reach.has(dest):
-		return {"action": "move", "dest": dest}
-	return {"action": "pass"}
+				"dest": _melee_dest(state, actor, target)}
+	var steps: Array = range(6).map(func(dir: int) -> Vector2i: return Hex.strike_step(actor.hex, dir))
+	if commanded:
+		steps = steps.filter(func(cell: Vector2i) -> bool: return reach.has(cell))
+		if steps.is_empty():
+			return {}
+	var dest: Vector2i = steps[rng.randi() % steps.size()]
+	return {"action": "move", "dest": dest} if reach.has(dest) else {}
 
-## Cells around every cell of `actor`, its own cells left out.
-# shortcut: a wide actor scans both cells' neighbours; 0xad98c's wide handling is not decoded.
+## Cells around every cell of `actor`, its own cells left out (0xad98c).
 static func _neighbour_cells(actor: BattleStack) -> Array:
 	var out: Array = []
 	for c: Vector2i in actor.cells():

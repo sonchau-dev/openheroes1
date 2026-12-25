@@ -140,6 +140,7 @@
    0
   ],
   "entry": "all",
+  "stop_before": true,
   "_comment_entry": "The DOS original opens it when a hero steps onto it from above as well as from below (probed 2026-09-23 on a copied native one), so it is not a building-style entrance.",
   "footprint": [],
   "minimap": "pickup",
@@ -565,6 +566,7 @@
    0
   ],
   "entry": "all",
+  "stop_before": true,
   "_comment_entry": "The DOS original opens it when a hero steps onto it from above as well as from below (probed 2026-09-23 on a copied native one), so it is not a building-style entrance.",
   "footprint": [],
   "minimap": "pickup",
@@ -596,6 +598,7 @@
    0
   ],
   "entry": "all",
+  "stop_before": true,
   "_comment_entry": "The DOS original opens it when a hero steps onto it from above as well as from below (probed 2026-09-23 on a copied native one), so it is not a building-style entrance.",
   "footprint": [],
   "minimap": "pickup",
@@ -620,7 +623,7 @@
    "sprite": 4
   }
  },
- "_comment_t2_boosters": "T2 once-per-hero / per-battle stat boosters (data/knowledge_base/adventure-object-catalog.md rows Gazebo/Fountain/Faerie Ring/Oasis/Statue). handler=stat_boost reads params {stat, amount, once}. once='per_hero' (Gazebo) is a TRUE permanent one-time-per-hero grant. once='per_battle' (Fountain/Faerie Ring/Oasis/Statue) is the note's real 'resets after the hero's next battle' semantics, but src/battle/ consumes neither luck nor morale today (no battle-end hook exists) -- so per_battle boosters are ALSO gated permanently by visited_by for now, same as per_hero, pending a battle-system task that wires the real reset. Either way visited_by (base MapObject) gates re-collection per hero, NOT obj.consumed -- boosters stay on the map. Art ids re-verified via labeled contact-sheets of assets/art/obj32-NN/ (the note's hints for these five were all UNVERIFIED placeholders and several were wrong).",
+ "_comment_t2_boosters": "T2 once-per-hero / per-battle stat boosters (data/knowledge_base/adventure-object-catalog.md rows Gazebo/Fountain/Faerie Ring/Oasis/Statue). handler=stat_boost reads params {stat, amount, once}. once='per_hero' (Gazebo) is a TRUE permanent one-time-per-hero grant. once='per_battle' (Fountain/Faerie Ring/Oasis/Statue/Buoy) lasts to the end of the hero's next battle, one flag per kind of site (heroes.exe 0xb2bee). Boosters stay on the map. Art ids re-verified via labeled contact-sheets of assets/art/obj32-NN/ (the note's hints for these five were all UNVERIFIED placeholders and several were wrong).",
  "gazebo": {
   "handler": "stat_boost",
   "action_offset": [
@@ -736,6 +739,7 @@
    0
   ],
   "entry": "all",
+  "stop_before": true,
   "_comment_entry": "The DOS original opens the Oasis when a hero steps onto its entrance from above as well as from below (probed 2026-09-23, tests/test_native_directional_passability.gd), so it is not a building-style entrance.",
   "footprint": [],
   "minimap": "pickup",
@@ -797,6 +801,7 @@
    0
   ],
   "entry": "all",
+  "stop_before": true,
   "footprint": [],
   "minimap": "pickup",
   "params": {
@@ -1063,7 +1068,7 @@
    0,
    0
   ],
-  "entry": "all",
+  "entry": "building",
   "footprint": [],
   "minimap": "enemy",
   "params": {

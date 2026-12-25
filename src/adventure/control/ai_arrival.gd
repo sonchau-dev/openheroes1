@@ -28,6 +28,8 @@ func setup(root: Node2D, map: MapData, astar: PassabilityGrid,
 	_prepare_for_battle_fn = prepare_for_battle_fn
 	_turn_economy = turn_economy
 
+## True ends the hero's run: a battle is launching or he is gone. A hero who
+## beat a computer's hero or took a town plans on (heroes.exe 0x6bbd0).
 func resolve_arrival(ai: PlayerState, target: Dictionary) -> bool:
 	match String(target.get("kind", "")):
 		# A stack taken as a target is stepped onto like a guard: it joins when
@@ -64,7 +66,7 @@ func resolve_arrival(ai: PlayerState, target: Dictionary) -> bool:
 					if _castle_turn != null:
 						await _castle_turn.capture_town(town_obj, ai.side)
 						_castle_turn.visit_own_castle(ai, ai.town_by_object_id(town_obj.id))
-				return true
+				return false
 			launch_ai_battle(ai, garrison, Game.state.active_player_side if Game.state != null else 0, false, town_obj, false)
 			return true
 		"enemy_hero":
@@ -92,9 +94,10 @@ func resolve_arrival(ai: PlayerState, target: Dictionary) -> bool:
 					if fight.attacker_won and not fight.attacker_dead and _castle_turn != null:
 						await _castle_turn.capture_town(held, ai.side)
 						_castle_turn.visit_own_castle(ai, ai.town_by_object_id(held.id))
-			if (fight.attacker_dead or not fight.attacker_won) and _roster != null:
+			var beaten := fight.attacker_dead or not fight.attacker_won
+			if beaten and _roster != null:
 				_roster.handle_ai_hero_death(ai, shown_to_human)
-			return true
+			return beaten
 		"enemy_town":
 			var town_object := target.get("object") as TownObject
 			if town_object == null:
@@ -126,15 +129,19 @@ func resolve_arrival(ai: PlayerState, target: Dictionary) -> bool:
 					await _castle_turn.capture_town(town_object, ai.side)
 					_castle_turn.visit_own_castle(ai, ai.town_by_object_id(town_object.id))
 			else:
-				# heroes.exe 0x75a2d: a neutral or computer town's garrison.
-				var fight := quick_fight(ai, garrison, null, -1, true, town_model)
+				# heroes.exe 0x75a2d: a neutral or computer town's garrison, both
+				# behind the town's tower.
+				var fight := quick_fight(ai, garrison, null, -1, true,
+						town_model if town_model != null else town_object.neutral_town)
 				if fight.attacker_won and not fight.attacker_dead:
 					if _castle_turn != null:
 						await _castle_turn.capture_town(town_object, ai.side)
 						_castle_turn.visit_own_castle(ai, ai.town_by_object_id(town_object.id))
-				elif _roster != null:
-					_roster.handle_ai_hero_death(ai, shown_to_human)
-			return true
+				else:
+					if _roster != null:
+						_roster.handle_ai_hero_death(ai, shown_to_human)
+					return true
+			return false
 		"dig_ultimate":
 			var dig_node := _roster.hero_for_side(ai.side) if _roster != null else null
 			var res := Dig.perform_dig(dig_node, ai.active(), ai, _map, _root)
@@ -208,14 +215,10 @@ func recruit_at_dwelling(ai: PlayerState, dw: Dwelling) -> void:
 	var army := ai.active().army if ai.active() != null else null
 	if army == null or dw.available <= 0:
 		return
-	var paid := dw.cost > 0 or not dw.cost_resources.is_empty()
-	if paid:
-		if not dw.recruit(dw.max_recruitable(ai, army), ai, army):
-			return
-	else:
-		if not army.add(dw.unit, dw.available):
-			return
-		dw.available = 0
+	var offer := AITileValue.recruit_offer(dw.unit, dw.available, dw.total_cost_for(1), quick_ctx(ai))
+	if int(offer.n) <= 0 or not dw.recruit(offer.n, ai, ArmyData.new()):
+		return
+	army.give(dw.unit, offer.n, offer.col)
 	Game.record_object_state(dw)
 	if dw.consumed and _world != null:
 		_world.refresh_object(dw.id)
@@ -223,14 +226,14 @@ func recruit_at_dwelling(ai: PlayerState, dw: Dwelling) -> void:
 func fight_guard(ai: PlayerState, stack: NeutralStack) -> bool:
 	if stack == null or not stack.is_armed() or ai.active() == null:
 		return false
-	accept_joiners(ai, stack)
-	if stack.consumed:
+	var ctx := quick_ctx(ai)
+	if AITileValue.will_join(stack, ctx):
+		accept_joiners(ai, stack, ctx)
 		return false
-	stack.fought_before = true
 	var hero_node := _roster.hero_for_side(ai.side) if _roster != null else null
 	if shown_to_human and _world != null and hero_node != null:
 		await _world.play_attack_flourish(stack, hero_node.tile)
-	var fight := AIQuickBattle.fight_stack(quick_ctx(ai), stack.army, Game.rng)
+	var fight := AIQuickBattle.fight_stack(ctx, stack.army, Game.rng)
 	if fight.attacker_won:
 		stack.consumed = true
 		finish_consumed_pickup(stack)
@@ -256,13 +259,15 @@ func quick_fight(ai: PlayerState, army: ArmyData, defender_hero: HeroModel = nul
 	return AIQuickBattle.fight(quick_ctx(ai), army, defender_hero, defender_side,
 			siege, town, Game.rng)
 
-func accept_joiners(ai: PlayerState, stack: NeutralStack) -> void:
-	var army := ai.active().army if ai.active() != null else null
-	if army == null or not stack.can_offer_join(army):
+## heroes.exe 0xb6f4c: a stack the army outweighs joins it, in the place of the
+## weakest one when the army is full. If it is not worth that, the hero leaves it
+## standing without a fight.
+func accept_joiners(ai: PlayerState, stack: NeutralStack, ctx: AITileValue.Ctx) -> void:
+	var unit := String(stack.army.slots[0].unit)
+	var offer := AITileValue.recruit_offer(unit, stack.army.total(), {}, ctx)
+	if int(offer.n) <= 0:
 		return
-	var slot: Dictionary = stack.army.slots[0]
-	if not army.add(String(slot.unit), int(slot.count)):
-		return
+	ai.active().army.give(unit, offer.n, offer.col)
 	stack.consumed = true
 	if _astar != null:
 		_astar.invalidate_guard_zones()
@@ -278,15 +283,22 @@ func resolve_guarded(ai: PlayerState, gp: GuardedPickup) -> bool:
 	var ransom := int(gp.outcomes[gp.rolled_band].get("ransom", 0)) \
 			if gp.rolled_band < gp.outcomes.size() else 0
 	if ransom > 0:
-		# Daemon Cave capture: the computer pays like a human who says Yes
-		# (KB adventure-ai.md, the cave is worth visiting only with the ransom in
-		# hand); the cave stays armed either way, as heroes.exe 0xb410a leaves it.
-		if ai.gold() >= ransom:
-			ai.add_resources({"gold": -ransom})
+		# heroes.exe 0xb6b31: the computer pays when it can and loses the hero
+		# when it cannot; the cave is empty after either (0xb6bd5).
+		gp.looted = true
 		Game.record_object_state(gp)
+		if ai.gold() < ransom:
+			if _roster != null:
+				_roster.handle_ai_hero_death(ai, shown_to_human)
+			return true
+		ai.add_resources({"gold": -ransom})
 		return false
 	var guard := gp.guard_army()
 	if not guard.is_empty():
+		# 0x757c1: the hero looks at the ghosts first and may leave them be.
+		if AITileValue.value(gp, quick_ctx(ai)) <= 0.0:
+			Game.record_object_state(gp)
+			return false
 		var fight := quick_fight(ai, guard)
 		if fight.attacker_dead or not fight.attacker_won:
 			if _roster != null:
@@ -323,12 +335,15 @@ func visit_object(ai: PlayerState, obj: MapObject) -> bool:
 	var handled_paid_choice := false
 	if not vr.choice.is_empty():
 		var choice_type := String(vr.choice.get("type", ""))
-		InteractionResolver.apply_choice(vr, 0, ctx)
+		InteractionResolver.apply_choice(vr, choice_index(ai, vr.choice), ctx)
 		if choice_type == "artifact_paid":
 			handled_paid_choice = true
 		if vr.continue_visit and vr.source_object != null:
 			vr = (vr.source_object as MapObject).on_visit(ctx)
 
+	if obj is DragonCity and vr.start_battle != null \
+			and not AITileValue.worth_dragons(vr.start_battle, quick_ctx(ai)):
+		return false
 	if vr.start_battle != null:
 		var fight := quick_fight(ai, vr.start_battle)
 		if fight.attacker_won:
@@ -389,6 +404,23 @@ func visit_object(ai: PlayerState, obj: MapObject) -> bool:
 		ai.active().discard_pending_level_up_events()
 	return false
 
+## The computer's answer to a choice. A chest's gold when it is worth more than
+## the experience is to this hero (heroes.exe 0x75068); the leprechaun's
+## artifact when the gold is there and worth less than it (0x7514c), else he is
+## sent away with it (0xb68ba); Yes to everything else.
+func choice_index(ai: PlayerState, choice: Dictionary) -> int:
+	var options: Array = choice.get("options", [])
+	var ctx := quick_ctx(ai)
+	var gold_worth := float((ctx.econ.get("worth", {}) as Dictionary).get("gold", 1.0))
+	match String(choice.get("type", "")):
+		"chest":
+			return 0 if int(int(choice.gold) * gold_worth) > int(int(choice.exp) * ctx.hero_weight) else 1
+		"artifact_paid":
+			var price := int(options[0].pay)
+			return 0 if ai.gold() >= price \
+					and AITileValue.artifact_value(String(choice.artifact_id)) > price * gold_worth else 1
+	return 0
+
 func handle_dragon_city_captured(prev_owner: int, new_owner: int) -> void:
 	if prev_owner != new_owner and (Game.state == null or new_owner != Game.state.active_player_side):
 		if _root != null:
@@ -418,6 +450,9 @@ func launch_ai_battle(ai: PlayerState, human_side_army: ArmyData, town_side: int
 	Game.battle_return = "map"
 	if _roster != null:
 		_roster.persist_heroes()
+	var field: Vector2i = Game.player_hero.tile if Game.player_hero != null else ai.active().tile
+	if defender_town != null:
+		field = defender_town.action_tile
 	if hero_defense and defender_town != null:
 		# The defender's own army holds the gate, so no garrison aliasing here.
 		# The town's garrison joins him for the fight.
@@ -431,10 +466,11 @@ func launch_ai_battle(ai: PlayerState, human_side_army: ArmyData, town_side: int
 		var human_town := defender_town if defender_town != null \
 				else (_map.town_of_side(town_side) if _map != null else null)
 		if human_town != null:
+			field = human_town.action_tile
 			Game.set_pending_town_battle(human_town, town_side)
 	if not already_prepared and _prepare_for_battle_fn.is_valid():
 		_prepare_for_battle_fn.call()
-	Game.battle_terrain = _map.terrain_at(ai.active().tile) if _map != null and ai.active() != null else "grass"
+	Game.battle.set_field(_map, field)
 	Game.to_battle(human_side_army, ai.active().army, ai.active(),
 			&"hero" if hero_defense or Game.pending_town_battle_side < 0 else &"town",
-			false, -1, delay)
+			false, ai.side, delay)

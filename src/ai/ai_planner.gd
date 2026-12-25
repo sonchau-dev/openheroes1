@@ -42,6 +42,8 @@ class Plan:
 	var at_sea := false
 	var values: Dictionary = {}
 	var potentials: Dictionary = {}
+	## HeroModel -> how keen the computer is to attack him, 0..100 (0x2f58c).
+	var desires: Dictionary = {}
 	## Mode-1 potentials (the night stop's), by tile.
 	var camps: Dictionary = {}
 	var object_cells: Dictionary = {}
@@ -120,6 +122,7 @@ static func make(ai: PlayerState, map: MapData, grid: PassabilityGrid, ctx: Dict
 	# hero's whole turn (see turn_factors and forget_near).
 	p.values = ctx.get("tile_cache", p.values)
 	p.potentials = ctx.get("pot_cache", p.potentials)
+	p.desires = ctx.get("desires", p.desires)
 	return p
 
 ## After a visit, heroes.exe (0x6bbf7 -> 0x66f88) forgets the cached tile
@@ -134,6 +137,11 @@ static func forget_near(factors: Dictionary, target: Vector2i) -> void:
 	for t: Vector2i in pots.keys():
 		if absi(t.x - target.x) + absi(t.y - target.y) < 10:
 			pots.erase(t)
+	# The original measures both terms from the hero's x (0x67081..0x670a0).
+	var desires: Dictionary = factors.get("desires", {})
+	for h: HeroModel in desires.keys():
+		if absi(target.x - h.tile.x) + absi(target.y - h.tile.x) < 10:
+			desires.erase(h)
 
 ## {"support", "strong"} for the active hero. heroes.exe sets both once, when
 ## it picks the hero to move (0x69fcd..0x6a44c); every plan of that hero's
@@ -143,7 +151,7 @@ static func turn_factors(ai: PlayerState, map: MapData, grid: PassabilityGrid,
 		ctx: Dictionary) -> Dictionary:
 	var p := make(ai, map, grid, ctx)
 	# 0x6a4cd clears both caches when the hero is picked.
-	return {"support": p.tv.support, "strong": p.tv.strong, "tile_cache": {}, "pot_cache": {}}
+	return {"support": p.tv.support, "strong": p.tv.strong, "tile_cache": {}, "pot_cache": {}, "desires": {}}
 
 static func _collect_heroes(p: Plan) -> void:
 	if p.state != null:
@@ -174,8 +182,9 @@ static func support_factor(p: Plan, from: Vector2i) -> float:
 	var enemy_offset := int(r.get("enemy_offset", 30))
 	var reach := p.max_move * int(r.get("reach", 4))
 	var field := Pathfinder.build_sea_field(p.grid, from, p.hero.hero_class, reach,
-			p.boats_at, p.heroes_at) if p.at_sea else Pathfinder.build_land_field(p.grid, from, p.hero.hero_class,
-			-1, -1, null, reach, p.boats_at)
+			p.boats_at, p.heroes_at, PackedByteArray(), p.move_left) if p.at_sea \
+			else Pathfinder.build_land_field(p.grid, from, p.hero.hero_class,
+			p.move_left, null, reach, p.boats_at)
 	var w := p.map.width
 	var a := 0.0
 	var b := 0.0
@@ -272,8 +281,7 @@ static func plan(ai: PlayerState, map: MapData, grid: PassabilityGrid, from: Vec
 		target["naval_buy"] = true
 	if best.has("path"):
 		if best.get("guard") != null:
-			var guard := best.guard as NeutralStack
-			var guard_route := Pathfinder.guarded_path(p.field, guard.action_tile)
+			var guard_route := Pathfinder.guarded_path(p.field, target.tile)
 			if not guard_route.is_empty() and guard_route.has("path"):
 				target["path"] = guard_route.path
 		else:
@@ -333,9 +341,10 @@ static func score_all(p: Plan, from: Vector2i) -> Array:
 		if o is NeutralStack and (o as NeutralStack).is_armed():
 			armed[o] = true
 	var field := Pathfinder.build_sea_field(p.grid, from, p.hero.hero_class,
-			b * int(br.get("search", 3)), p.boats_at, p.heroes_at) if p.at_sea \
+			b * int(br.get("search", 3)), p.boats_at, p.heroes_at,
+			PackedByteArray(), p.move_left) if p.at_sea \
 			else Pathfinder.build_guarded_field(p.grid, from, p.hero.hero_class,
-			func(stack: NeutralStack) -> bool: return armed.has(stack),
+			func(o: Object) -> bool: return armed.has(o) or (o is HeroModel and not p.ai.heroes.has(o)),
 			b * int(br.get("search", 3)), p.boats_at, p.move_left, p.heroes_at, route_ends)
 	p.field = field
 	var out: Array = []
@@ -369,7 +378,7 @@ static func score_all(p: Plan, from: Vector2i) -> Array:
 		var route := Pathfinder.guarded_path(field, tile)
 		if route.is_empty():
 			continue
-		var guard := route.guard as NeutralStack
+		var guard: Object = route.guard
 		out.append({"tile": tile, "guard": guard, "cost": cost,
 				"night": route.get("night", Vector2i(-1, -1)),
 				"rv": route_value(p, from, tile, cost, guard, route.get("night", Vector2i(-1, -1))),
@@ -411,12 +420,13 @@ static func _candidate(p: Plan, tile: Vector2i, cost: int, b: int, step: int) ->
 				or (not p.at_sea and p.boats_at.has(tile))
 	return false
 
-## The route value of `tile`, reached at `cost`, past `guard` (or null),
+## The route value of `tile`, reached at `cost`, past `guard` (the stack or
+## hero fought on the way, or null),
 ## stopping for the night on `night` (none when -1).
 ## `parts`, when given, receives the terms before noise (the KB.LOG replay
 ## compares them with the original's per-candidate log).
 static func route_value(p: Plan, from: Vector2i, tile: Vector2i, cost: int,
-		guard: NeutralStack, night := Vector2i(-1, -1), parts: Variant = null) -> int:
+		guard: Object, night := Vector2i(-1, -1), parts: Variant = null) -> int:
 	var r: Dictionary = rules().get("route_value", {})
 	var hero_there: Array = p.heroes_at.get(tile, [])
 	# heroes.exe 0x6a902..0x6a96f: if another living teammate hero already targets
@@ -429,10 +439,14 @@ static func route_value(p: Plan, from: Vector2i, tile: Vector2i, cost: int,
 				if other != p.hero and other.tile != Vector2i(-1, -1) and other.planned_dest != Vector2i(-1, -1):
 					if other.planned_dest == tile or (obj_here != null and (other.planned_dest == obj_here.tile or obj_here.interaction_tiles().has(other.planned_dest))):
 						return int(r.get("teammate", -2000))
-	# V: the stack fought on the way, and a stack whose cell this is.
+	# V: whoever is fought on the way (0x6aae4), and a stack whose cell this is.
 	var v := 0
 	var conf_way := 100
-	if guard != null:
+	if guard is HeroModel:
+		var way := _tile_value(p, (guard as HeroModel).tile, true)
+		v = int(way[0])
+		conf_way = int(way[1])
+	elif guard != null:
 		v = int(AITileValue.value(guard, p.tv, true))
 		conf_way = AITileValue.confidence(guard, p.tv)
 	# Where the hero spends the night (0x6ab0a): the heroes around it count
@@ -464,6 +478,9 @@ static func route_value(p: Plan, from: Vector2i, tile: Vector2i, cost: int,
 		conf_tile = int(tv[1])
 	var pot := potential(p, tile)
 	var pv := int(pot[0])
+	# 0x6aac7: a boat's cell is never worse than nothing.
+	if pv < 0 and p.boats_at.has(tile):
+		pv = 0
 	var conf_pot := int(pot[1])
 	if conf_tile < 100:
 		pv = pv * conf_tile / 100
@@ -484,7 +501,8 @@ static func route_value(p: Plan, from: Vector2i, tile: Vector2i, cost: int,
 	var f := travel_days(float(cost) / float(maxi(1, p.max_move)), p.at_sea)
 	var p_term := int(float(r.get("p_weight", 2)) * pv / (f + float(r.get("p_offset", 1))))
 	var rv := int(v / (f + float(r.get("v_offset", 0.2)))) + p_term
-	if p.at_sea and p.map.is_water(tile):
+	# 0x6af02: the coast class (B8 & 0x1f == 0x1f), so a landing, not water.
+	if p.at_sea and p.map.is_land(tile):
 		rv += int(r.get("sea_bonus", 40))
 	if parts != null:
 		(parts as Dictionary).merge({"v_way": v_way, "v": v, "t": t, "p": pv, "conf_way": conf_way,
@@ -526,13 +544,15 @@ static func _tile_case(p: Plan, tile: Vector2i, raw: bool) -> Array:
 	var o: MapObject = p.objects_at.get(tile)
 	if o != null and o.type in (rules().get("liths", {}) as Dictionary).get("types", []):
 		var lv := lith_value(p, o, tile)
+		# 0x73207 clears the support flag only, so a dominant hero's factor applies.
+		lv = AITileValue.weighed_down(lv, p.tv)
 		return [lv if raw else maxf(0.0, lv), 100]
 	if o == null and p.boats_at.has(tile):
 		p.boat_seen = true
 		var bv := float(AITileValue.rules().get("boat", 100))
 		if not raw and p.zones.has(tile):
 			bv = 0.0
-		return [bv, 100]
+		return [AITileValue.weighed_down(AITileValue.supported(bv, p.tv), p.tv), 100]
 	if o is TownObject and (o as TownObject).owner == p.ai.side:
 		_note_coast(p, o as TownObject)
 	if o != null:
@@ -547,7 +567,8 @@ static func _tile_case(p: Plan, tile: Vector2i, raw: bool) -> Array:
 	# 0x73259: the cell the computer believes holds the Ultimate Artifact.
 	var dig: Dictionary = rules().get("dig", {})
 	if tile == p.ai.dig_tile and p.ai.dig_confidence > int(dig.get("above", 15)):
-		return [float((p.ai.dig_confidence - int(dig.get("above", 15))) * int(dig.get("value", 16200)) / 100), 100]
+		var worth := float((p.ai.dig_confidence - int(dig.get("above", 15))) * int(dig.get("value", 16200)) / 100)
+		return [AITileValue.weighed_down(AITileValue.supported(worth, p.tv), p.tv), 100]
 	return [0.0, 100]
 
 ## 0x74707..0x7486c (the castle routine's evaluate mode): note the nearest
@@ -590,6 +611,7 @@ static func _hero_tile(p: Plan, tile: Vector2i, raw: bool) -> Array:
 	var town := p.map.own_town_gate_at(tile, side)
 	var fight := {}
 	var hv := AITileValue.hero_value(h, side, town, p.tv, raw, fight)
+	p.desires[h] = attack_desire(float(fight.p))
 	# 0x71f1e clears data 0x32088 only for a hero worth less than nothing;
 	# its confidence is the battle's P x 100.
 	return [AITileValue.supported(hv, p.tv) if hv >= 0.0 else hv, int(float(fight.get("p", 1.0)) * 100.0)]
@@ -636,7 +658,7 @@ static func potential(p: Plan, tile: Vector2i, heroes_only := false, terms = nul
 	var field := Pathfinder.build_sea_field(p.grid, tile, p.hero.hero_class, reach,
 			p.boats_at, p.heroes_at) \
 			if p.at_sea and p.map.is_water(tile) \
-			else Pathfinder.build_land_field(p.grid, tile, p.hero.hero_class, -1, -1, null, reach, p.boats_at,
+			else Pathfinder.build_land_field(p.grid, tile, p.hero.hero_class, -1, null, reach, p.boats_at,
 					Vector2i(-1, -1), _object_cells(p), true)
 	var w := p.map.width
 	var total := 0
@@ -738,7 +760,9 @@ static func _cost_onto(p: Plan, costs: Dictionary, t: Vector2i) -> int:
 ## soon he could strike.
 static func _caution(p: Plan, h: HeroModel, side: int, cost: int) -> int:
 	var d: Dictionary = rules().get("desire", {})
-	var desire := attack_desire(p, h, side)
+	# None for an ally, or for a hero forget_near() cleared while his tile's
+	# value is still cached: the original then goes without (0x7381d).
+	var desire := int(p.desires.get(h, 100))
 	if desire >= 100:
 		return 0
 	var owner: PlayerState = p.state.player_of(side) if p.state != null else null
@@ -752,11 +776,10 @@ static func _caution(p: Plan, h: HeroModel, side: int, cost: int) -> int:
 		return (move - cost + int(d.get("near_offset", 10))) * (100 - desire) / move
 	return 100 - desire
 
-## 0x2f58c: how keen the computer is to attack hero `h`, 0..100.
-static func attack_desire(p: Plan, h: HeroModel, side: int) -> int:
+## How keen the computer is to attack a hero it beats with `chance`, 0..100
+## (0x7220b..0x72300).
+static func attack_desire(chance: float) -> int:
 	var d: Dictionary = rules().get("desire", {})
-	var fight := AITileValue.battle(p.tv, p.hero.army, h.army, h, false, side)
-	var chance := float(fight.p)
 	if chance > float(d.get("sure", 0.75)):
 		return 100
 	var factor := float(d.get("base", 100))
@@ -786,7 +809,7 @@ static func adjacent_grab(p: Plan, tile: Vector2i) -> Dictionary:
 		if p.at_sea:
 			# 0xa89f2 for a hero at sea: water cells only; the walk-on
 			# pickups and buoys never, another hero only when he sails too.
-			if not p.map.is_water(n) or not _sea_grab(p, n, o):
+			if not p.map.is_water(n) or not p.grid.can_sail(tile, n) or not _sea_grab(p, n, o):
 				continue
 		elif not p.grid.can_enter(tile, n, false):
 			continue
@@ -855,11 +878,19 @@ static func _dig_offset(rng: RandomNumberGenerator) -> int:
 static func _roll(rng: RandomNumberGenerator, lo: int, hi: int) -> int:
 	return rng.randi_range(lo, hi) if rng != null else randi_range(lo, hi)
 
+## The pick_target target for whatever stands on `tile`.
+static func target_at(p: Plan, tile: Vector2i) -> Dictionary:
+	return _target(p, {"tile": tile, "rv": 0, "guard": null})
+
 ## The pick_target target for the chosen tile.
 static func _target(p: Plan, best: Dictionary) -> Dictionary:
 	var tile: Vector2i = best.tile
 	var rv := float(best.rv)
-	var guard := best.get("guard") as NeutralStack
+	var guard: Object = best.get("guard")
+	if guard is HeroModel:
+		var fight := _target(p, {"tile": (guard as HeroModel).tile, "rv": rv})
+		fight["beyond"] = tile
+		return fight
 	if guard != null:
 		return {"tile": guard.action_tile, "kind": "guard", "object": guard, "score": rv,
 				"beyond": tile}

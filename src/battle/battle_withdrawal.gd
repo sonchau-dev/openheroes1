@@ -73,7 +73,7 @@ func open_general_options_for_side(tent_side: int, force_enable: bool = false, o
 	var can_cast: bool = force_enable or (has_turn and hero_commands and hero.has_spellbook \
 			and not state.cast_used[side])
 	var can_retreat: bool = _uses_player_input(side) \
-			and (force_enable or (has_turn and hero_commands and state.siege_defender_side != side))
+			and (force_enable or (has_turn and hero_commands and state.town_side != side))
 	# Gold is checked only once the offer is accepted (heroes.exe 0xc053a).
 	var opponent_hero: HeroModel = state.heroes[1 - side] as HeroModel if state != null else null
 	var can_surrender: bool = _uses_player_input(side) \
@@ -112,8 +112,9 @@ func request_retreat(side: int = -1) -> void:
 		return
 	if actor.side != side:
 		return
-	# A besieged hero's Retreat is greyed out (heroes.exe 0xc4a1a); no text.
-	if state != null and state.siege_defender_side == side:
+	# Greyed out for the defender of any town, walled or not (heroes.exe
+	# 0xc4a42, set at 0x892fb); no text.
+	if state != null and state.town_side == side:
 		return
 	open_retreat_dialog()
 

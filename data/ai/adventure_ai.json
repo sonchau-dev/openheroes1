@@ -10,6 +10,13 @@
     "crystal": 10,
     "gems": 10
   },
+  "level_income": {
+    "_source": "heroes.exe 0x814b0..0x81566 (gold, truncated; doubles at data 0x12ac, 0x12b4, 0x12bc) and 0x7fba4..0x7fc31 (resources). Levels: 0 none, 1 Dumb, 2 Average, 3 Smart, 4 Genius. Smart and Genius also get 1 wood and 1 ore every day; Genius 1 more of genius_days[d - 1] when day d of the week ends, nothing on day 7.",
+    "gold": [1.0, 0.75, 1.0, 1.29, 1.45],
+    "genius_days": ["wood", "mercury", "ore", "sulfur", "crystal", "gems"]
+  },
+  "_conquest_rest_points": "heroes.exe 0x75028..0x75053: a hero visiting the town it took from a human this same day stops for the day with this much movement or less.",
+  "conquest_rest_points": 20,
   "battle_estimate": {
     "_source": "heroes.exe 0x6e950, the computer's battle estimate (data/knowledge_base/research/ai-planner-decodes.md, 'Battle estimate'); constants from the data object at 0xa46..0xab2.",
     "_comment": "Against a neutral stack: Am = attacker rating x (neutral_base + neutral_per_level x AI level), Dm = defender rating, both at least 1. P = Am^e / (Am^e + Dm^e), e = exponent (exponent_large when either exceeds large). The first pessimism row whose 'below' exceeds P sets or shifts it. Expected own loss = trunc(A0 (1 - P) + trunc((1 - P) A0) P); the battle value is -loss x (loss_base - b1)^2 x f9. Ratings are plain count x rating: the original's count brackets and hero skill terms (0x73d34) are not ported. A computer route may pass one neutral stack (0x86b64 planning mode) and pays this cost for what lies beyond.",

@@ -37,6 +37,7 @@ var size := 2
 var _data := PackedByteArray()
 var _cells_at := 0
 var _trailer_at := 0
+var _extras: Array[PackedByteArray] = []
 
 
 func _init(data: PackedByteArray) -> void:
@@ -99,6 +100,34 @@ func trailer_value_at(screen_x: int, screen_y: int, first: int, count: int,
 		if allowed.is_empty() or allowed.has(value):
 			return value
 	return -1
+
+
+## The trailer slot, 0 to 35, of the town whose gate is at this screen cell, or -1.
+func town_slot(screen_x: int, screen_y: int) -> int:
+	for slot in 36:
+		var at := _trailer_at + slot * TRAILER_RECORD
+		if at + 1 < _data.size() and _data[at] == screen_x and _data[at + 1] == screen_y:
+			return slot
+	return -1
+
+
+## The records behind the sound grid (heroes.exe 0x7a6f8..0x7a764): i32 n, then
+## n - 1 blocks of {i32 size, bytes}. A town or placed-hero cell names its block
+## in B9. An empty array when the file has none.
+func extra(index: int) -> PackedByteArray:
+	if _extras.is_empty():
+		_extras.append(PackedByteArray())
+		var at := _trailer_at + 254 + Tables.W * Tables.H
+		if at + 4 <= _data.size():
+			var count := _data.decode_s32(at)
+			at += 4
+			while _extras.size() < count and at + 4 <= _data.size():
+				var length := _data.decode_s32(at)
+				if length < 0 or at + 4 + length > _data.size():
+					break
+				_extras.append(_data.slice(at + 4, at + 4 + length))
+				at += 4 + length
+	return _extras[index] if index > 0 and index < _extras.size() else PackedByteArray()
 
 
 ## Layer 1 reads B1 and B2, layer 2 reads B3 and B4. Returns [dir, index], or

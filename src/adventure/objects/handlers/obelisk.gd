@@ -1,7 +1,7 @@
 extends RefCounted
 ## Obelisk (data/knowledge_base/adventure-object-catalog.md
-## Obelisk row): "Reveals the entire map if there is exactly one obelisk
-## on the map, or one piece of the treasure/puzzle map if there are multiple.
+## Obelisk row): "One piece of the treasure/puzzle map, the whole of it when
+## there is only one obelisk" (heroes.exe 0x76fd0: 48 pieces / obelisks).
 ## ... Yes (per-obelisk, once visited it just repeats 'already visited')." Max 48
 ## obelisks/map (note; not enforced here — placement-time concern only).
 ##
@@ -33,9 +33,6 @@ func visit(obj: MapObject, ctx: VisitContext) -> VisitResult:
 	player.puzzle_pieces.append(obj.id)
 	if player.is_ai and ctx.map != null and Game.state != null:
 		AIPlanner.refresh_dig_guess(player, ctx.map, Game.rng, Game.state.dug_tiles)
-	var total := Dig.count_obelisks(ctx.map) if ctx.map != null else 0
-	if total <= 1:
-		r.reveal_map = true
 	r.message = INTRO
 	r.show_dialog = true
 	return r
