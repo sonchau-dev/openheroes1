@@ -1,5 +1,11 @@
 # Patch notes
 
+## 26 December 2026
+
+- The sunrise card with the date shows again when a new day starts.
+- The edge of the explored area has the original's outline, with straight
+  diagonal sides around a hero.
+
 ## 25 December 2026
 
 This update fixes places where the game played differently from the DOS

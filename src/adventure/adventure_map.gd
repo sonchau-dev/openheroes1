@@ -180,12 +180,12 @@ func _ready() -> void:
 	_turns.human_handoff_requested.connect(_on_human_handoff_requested)
 	_turns.remote_handoff_requested.connect(_on_remote_handoff_requested)
 	_turns.new_day_started.connect(func(day: int):
-		if _hud != null:
-			_hud.show_new_day(day)
 		if Game.state != null:
 			var first := Game.state.human().select_turn_start_hero()
 			if first >= 0:
 				_set_active_hero(first)
+		if _hud != null:
+			_hud.show_new_day(day)   # after the selection, which puts the card away
 		if _input != null:
 			_input.refresh_path()
 		_update_ui())

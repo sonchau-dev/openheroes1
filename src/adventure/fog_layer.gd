@@ -17,6 +17,11 @@ extends TileMapLayer
 ## whose interior fog is accent-free starfield). So the split is CLOF32 for
 ## full fog, CLOP32 for edges.
 const SOLID_SOURCE_ID := 0
+## Mask bit order of the original's edge table (heroes.exe 0x9a13c).
+const NEIGHBOURS: Array[Vector2i] = [
+	Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT,
+	Vector2i(1, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
 const SOLID_TILE_COUNT := 4
 const SOLID_TILE_IDS: Array[int] = [0, 1, 2, 3]
 ## The clof32 tiles side by side, baked by tools/extract/bake.gd.
@@ -54,14 +59,14 @@ static func build_tileset(tile_size: int) -> TileSet:
 var _map: MapData
 var _player: PlayerState
 var _edges: Node2D
-var _shape_data: Dictionary = {}
+var _frames: Array = [] # clop32 pick per fogged-neighbour mask
 var _spec_offsets: Dictionary = {} # id (int) -> Vector2
 var _edge_sprites: Dictionary = {} # Vector2i -> Array[Sprite2D]
 var _edge_pool: Array[Sprite2D] = []
 var _mask_image: Image = null
 var _mask_texture: ImageTexture = null
 # Read-only fog data and edge textures, kept across map scene reloads.
-static var _shared_shape_data: Dictionary = {}
+static var _shared_frames: Array = []
 static var _shared_spec_offsets: Dictionary = {}
 static var _edge_textures: Dictionary = {}
 
@@ -94,7 +99,7 @@ func setup(map: MapData, player: PlayerState) -> void:
 		return
 
 	player.explored_init(map.width, map.height)
-	_load_shape_data()
+	_load_frames()
 	_load_spec_offsets()
 
 	_mask_image = Image.create(map.width, map.height, false, Image.FORMAT_RGBA8)
@@ -205,10 +210,10 @@ func edge_sprite_count() -> int:
 func edge_sprites_at(cell: Vector2i) -> Array:
 	return _edge_sprites.get(cell, [])
 
-func _load_shape_data() -> void:
-	if _shared_shape_data.is_empty():
-		_shared_shape_data = JsonFile.read_dict("res://data/terrain/fog_shapes.json")
-	_shape_data = _shared_shape_data
+func _load_frames() -> void:
+	if _shared_frames.is_empty():
+		_shared_frames = JsonFile.read_dict("res://data/terrain/fog_shapes.json").get("frames", [])
+	_frames = _shared_frames
 
 func _load_spec_offsets() -> void:
 	if _shared_spec_offsets.is_empty():
@@ -250,8 +255,7 @@ func _refresh_edges(rect: Rect2i) -> void:
 			_refresh_cell_edges(Vector2i(x, y))
 
 func _set_solid(cell: Vector2i) -> void:
-	var idx := posmod((cell.x * 73856093) ^ (cell.y * 19349663), SOLID_TILE_IDS.size())
-	set_cell(cell, SOLID_SOURCE_ID, Vector2i(idx, 0))
+	set_cell(cell, SOLID_SOURCE_ID, Vector2i((cell.x + cell.y) & 3, 0)) # heroes.exe 0x9a652
 
 func get_solid_variant(cell: Vector2i) -> int:
 	if get_cell_source_id(cell) != SOLID_SOURCE_ID:
@@ -271,49 +275,29 @@ func _refresh_cell_edges(cell: Vector2i) -> void:
 		_recycle_edge_sprites(cell)
 		return # Explored cells carry no fog art; reveal() erases their tile.
 
-	# Mask of EXPLORED neighbors, mirrored through the cell center (bit i ->
-	# bit (i+4)%8): shape_for_mask names shapes by where the *other* terrain
-	# sits, and the fog art must attach to the side opposite the reveal
-	# (clear to the south -> art hangs from the north edge = edge_top).
 	var mask := 0
-	var deltas = [
-		Vector2i(0, -1),   # N
-		Vector2i(1, -1),   # NE
-		Vector2i(1, 0),    # E
-		Vector2i(1, 1),    # SE
-		Vector2i(0, 1),    # S
-		Vector2i(-1, 1),   # SW
-		Vector2i(-1, 0),   # W
-		Vector2i(-1, -1),  # NW
-	]
-	for i in 8:
-		var ncell = cell + deltas[i]
-		if is_explored(ncell):
-			mask |= (1 << ((i + 4) % 8))
+	for i in NEIGHBOURS.size():
+		if not is_explored(cell + NEIGHBOURS[i]):
+			mask |= 1 << i
 
-	if mask == 0:
-		_set_solid(cell) # interior fog: no explored neighbor anywhere
-		_recycle_edge_sprites(cell)
-		return
-
-	var shape := Autotiler.fog_shape_for_mask(mask)
-	if shape == "" or not _shape_data.has(shape):
-		_set_solid(cell) # no art for this configuration; stay fully fogged
+	var frame := int(_frames[mask])
+	if frame == 0:
+		_set_solid(cell) # fog on every side
 		_recycle_edge_sprites(cell)
 		return
 
 	erase_cell(cell) # partial sprite replaces the solid tile on this cell
 
-	var shape_dict: Dictionary = _shape_data[shape]
-	var sprite_id: int = shape_dict["sprite"]
-	var variants: Array = shape_dict.get("variants", [])
-	if not variants.is_empty():
-		var idx: int = posmod((cell.x * 73856093) ^ (cell.y * 19349663), variants.size())
-		sprite_id = int(variants[idx])
-		
-	var flip_h: bool = bool(shape_dict.get("flip_h", false))
-	var flip_v: bool = bool(shape_dict.get("flip_v", false))
-	
+	var flip_h := frame >= 100
+	if flip_h:
+		frame -= 100
+	# Straight edges come in two drawings that alternate along the edge.
+	if frame == 1 or frame == 5:
+		frame += cell.x & 1
+	elif frame == 3:
+		frame += cell.y & 1
+	var sprite_id := frame - 1
+
 	var tex: Texture2D = _edge_textures.get(sprite_id)
 	if tex == null:
 		var rel := "clop32/%04d.png" % sprite_id
@@ -327,9 +311,6 @@ func _refresh_cell_edges(cell: Vector2i) -> void:
 		return
 
 	var offset: Vector2 = _spec_offsets.get(sprite_id, Vector2.ZERO)
-	if shape_dict.has("offset_override"):
-		var ov: Array = shape_dict["offset_override"]
-		offset = Vector2(ov[0], ov[1])
 
 	var final_x: int = cell.x * _map.tile_size
 	if flip_h:
@@ -337,22 +318,17 @@ func _refresh_cell_edges(cell: Vector2i) -> void:
 	else:
 		final_x += int(offset.x)
 
-	var final_y: int = cell.y * _map.tile_size
-	if flip_v:
-		final_y += _map.tile_size - int(offset.y) - tex.get_height()
-	else:
-		final_y += int(offset.y)
+	var final_y: int = cell.y * _map.tile_size + int(offset.y)
 	var target_pos := Vector2(final_x, final_y)
 
 	var existing: Array = _edge_sprites.get(cell, [])
 	if not existing.is_empty():
 		var spr: Sprite2D = existing[0]
 		if spr != null and is_instance_valid(spr):
-			if spr.texture == tex and spr.flip_h == flip_h and spr.flip_v == flip_v and spr.position == target_pos and spr.visible:
+			if spr.texture == tex and spr.flip_h == flip_h and spr.position == target_pos and spr.visible:
 				return
 			spr.texture = tex
 			spr.flip_h = flip_h
-			spr.flip_v = flip_v
 			spr.position = target_pos
 			spr.visible = true
 			return
@@ -371,7 +347,6 @@ func _refresh_cell_edges(cell: Vector2i) -> void:
 	spr.texture = tex
 	spr.centered = false
 	spr.flip_h = flip_h
-	spr.flip_v = flip_v
 	spr.position = target_pos
 	spr.z_index = 1
 	spr.visible = true
